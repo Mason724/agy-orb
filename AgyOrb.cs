@@ -967,6 +967,7 @@ namespace AgyOrb
                 ChatMessage m = msgs[i];
                 bool isUser = m.role == "user";
                 string clean = CleanMarkdown(m.text);
+                List<string> imgPaths = ExtractLocalImages(m.text);
 
                 Border bubble = new Border();
                 bubble.CornerRadius = isUser ? new CornerRadius(14, 14, 4, 14) : new CornerRadius(14, 14, 14, 4);
@@ -981,18 +982,50 @@ namespace AgyOrb
                     ? new SolidColorBrush(Color.FromArgb(140, 244, 114, 182))
                     : new SolidColorBrush(Color.FromArgb(80, 167, 139, 250));
 
-                TextBox tb = new TextBox();
-                tb.Text = clean;
-                tb.IsReadOnly = true;
-                tb.Background = Brushes.Transparent;
-                tb.BorderThickness = new Thickness(0);
-                tb.Foreground = new SolidColorBrush(Color.FromRgb(245, 242, 255));
-                tb.FontSize = 12.5;
-                tb.TextWrapping = TextWrapping.Wrap;
-                tb.FontFamily = new FontFamily("Microsoft JhengHei UI");
-                tb.Padding = new Thickness(0);
+                StackPanel bubbleStack = new StackPanel();
+                if (!string.IsNullOrEmpty(clean))
+                {
+                    TextBox tb = new TextBox();
+                    tb.Text = clean;
+                    tb.IsReadOnly = true;
+                    tb.Background = Brushes.Transparent;
+                    tb.BorderThickness = new Thickness(0);
+                    tb.Foreground = new SolidColorBrush(Color.FromRgb(245, 242, 255));
+                    tb.FontSize = 12.5;
+                    tb.TextWrapping = TextWrapping.Wrap;
+                    tb.FontFamily = new FontFamily("Microsoft JhengHei UI");
+                    tb.Padding = new Thickness(0);
+                    bubbleStack.Children.Add(tb);
+                }
 
-                bubble.Child = tb;
+                for (int k = 0; k < imgPaths.Count; k++)
+                {
+                    try
+                    {
+                        string p = imgPaths[k];
+                        if (!File.Exists(p)) continue;
+                        BitmapImage bi = new BitmapImage();
+                        bi.BeginInit();
+                        bi.UriSource = new Uri(p, UriKind.Absolute);
+                        bi.DecodePixelWidth = 220;
+                        bi.CacheOption = BitmapCacheOption.OnLoad;
+                        bi.EndInit();
+                        bi.Freeze();
+
+                        Image img = new Image();
+                        img.Source = bi;
+                        img.MaxWidth = 136;
+                        img.MaxHeight = 136;
+                        img.Stretch = Stretch.Uniform;
+                        img.HorizontalAlignment = HorizontalAlignment.Left;
+                        img.Margin = new Thickness(0, string.IsNullOrEmpty(clean) ? 0 : 8, 0, 0);
+                        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                        bubbleStack.Children.Add(img);
+                    }
+                    catch { }
+                }
+
+                bubble.Child = bubbleStack;
                 bubble.Opacity = 0;
                 bubble.RenderTransform = new TranslateTransform(isUser ? 14 : -14, 6);
                 msgPanel.Children.Add(bubble);
@@ -1010,6 +1043,25 @@ namespace AgyOrb
             {
                 Dispatcher.BeginInvoke(new Action(() => scrollViewer.ScrollToEnd()), DispatcherPriority.Background);
             }
+        }
+
+        private static List<string> ExtractLocalImages(string s)
+        {
+            List<string> paths = new List<string>();
+            if (string.IsNullOrEmpty(s)) return paths;
+            MatchCollection ms = Regex.Matches(s, @"!\[[^\]]*\]\((file:///[^)]+)\)", RegexOptions.IgnoreCase);
+            foreach (Match m in ms)
+            {
+                try
+                {
+                    string raw = m.Groups[1].Value.Trim();
+                    Uri uri = new Uri(raw);
+                    string local = uri.LocalPath;
+                    if (!string.IsNullOrEmpty(local)) paths.Add(local);
+                }
+                catch { }
+            }
+            return paths;
         }
 
         private static string CleanMarkdown(string s)
