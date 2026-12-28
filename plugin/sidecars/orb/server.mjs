@@ -55,18 +55,29 @@ async function callLS(method, payload = {}) {
 }
 
 function parseTranscript(convId) {
-  if (!convId || !/^[0-9a-f-]{8,}$/i.test(convId)) return []
+  if (!convId || !/^[0-9a-f-]{8,}$/i.test(convId)) return { messages: [], liveSteps: [] }
   const logPath = join(APP_DATA_DIR, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl')
-  if (!existsSync(logPath)) return []
+  if (!existsSync(logPath)) return { messages: [], liveSteps: [] }
   try {
     const raw = readFileSync(logPath, 'utf8')
     const lines = raw.split(/\r?\n/)
     const out = []
+    let liveSteps = []
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim()
       if (!line) continue
       let obj
       try { obj = JSON.parse(line) } catch { continue }
+      // Capture latest update_steps checklist
+      if (Array.isArray(obj.tool_calls)) {
+        for (const tc of obj.tool_calls) {
+          if (tc && tc.name === 'update_steps' && tc.args && Array.isArray(tc.args.steps)) {
+            liveSteps = tc.args.steps
+              .filter((st) => st && st.title)
+              .map((st) => ({ title: String(st.title), status: String(st.status || 'pending') }))
+          }
+        }
+      }
       const type = String(obj.type || obj.role || '').toUpperCase()
       const source = String(obj.source || '').toUpperCase()
       if (type === 'USER_INPUT' || type === 'USER' || type === 'USER_MESSAGE' || source === 'USER_EXPLICIT' || obj.role === 'user') {
@@ -78,9 +89,9 @@ function parseTranscript(convId) {
         if (text) out.push({ id: `a-${obj.step_index ?? i}`, role: 'assistant', text })
       }
     }
-    return out.slice(-50)
+    return { messages: out.slice(-50), liveSteps }
   } catch {
-    return []
+    return { messages: [], liveSteps: [] }
   }
 }
 
@@ -127,8 +138,13 @@ async function listSessions() {
     }))
 }
 
-async function sendUserMessage(convId, text) {
-  const args = ['send-message', '--as-user', convId, text]
+async function sendUserMessage(convId, text, model = '') {
+  const safeModel = typeof model === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(model.trim()) && !model.trim().startsWith('-')
+    ? model.trim()
+    : ''
+  const args = ['send-message', '--as-user']
+  if (safeModel) args.push('--model', safeModel)
+  args.push(convId, text)
   const file = AGENTAPI_EXE || 'agentapi'
   const execArgs = AGENTAPI_EXE ? ['agentapi', ...args] : args
   await execFileAsync(file, execArgs, {
@@ -181,13 +197,14 @@ const server = http.createServer(async (req, res) => {
       }
       const active = sessions.find((s) => s.id === activeConversationId) || null
       const phase = active && active.runState === 'RUN_STATE_RUNNING' ? 'thinking' : 'idle'
-      const messages = parseTranscript(activeConversationId)
+      const parsed = parseTranscript(activeConversationId)
       sendJson(res, 200, {
         ok: true,
         phase,
         activeConversationId,
         sessions,
-        messages,
+        liveSteps: parsed.liveSteps,
+        messages: parsed.messages,
       })
       return
     }
@@ -216,6 +233,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/messages') {
       const body = await readBody(req)
       const text = String(body.text || '').trim()
+      const model = String(body.model || '').trim()
       if (!text) {
         sendJson(res, 400, { ok: false, error: 'empty text' })
         return
@@ -224,7 +242,7 @@ const server = http.createServer(async (req, res) => {
       if (!targetId) {
         const created = await callLS('CreateConversation', {
           title: '',
-          model: 'flash',
+          model: model || 'flash',
           tags: ['agy-orb'],
           prompt: [{ text }],
         })
@@ -233,7 +251,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 200, { ok: true, conversationId: targetId })
         return
       }
-      await sendUserMessage(targetId, text)
+      await sendUserMessage(targetId, text, model)
       sendJson(res, 200, { ok: true, conversationId: targetId })
       return
     }

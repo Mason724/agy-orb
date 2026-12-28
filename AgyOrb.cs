@@ -31,6 +31,13 @@ namespace AgyOrb
         public double left = -1;
         public double top = -1;
         public bool autoHideEdge = true;
+        public string selectedModel = "";
+    }
+
+    public class StepItem
+    {
+        public string title = "";
+        public string status = "pending";
     }
 
     public class ChatMessage
@@ -173,7 +180,7 @@ namespace AgyOrb
             }
         }
 
-        public bool SendMessage(RuntimeInfo rt, string text)
+        public bool SendMessage(RuntimeInfo rt, string text, string model)
         {
             if (rt == null || string.IsNullOrWhiteSpace(text)) return false;
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + rt.port + "/api/messages");
@@ -184,6 +191,7 @@ namespace AgyOrb
             Dictionary<string, object> payload = new Dictionary<string, object>();
             payload["text"] = text;
             payload["slotId"] = "primary";
+            if (!string.IsNullOrEmpty(model)) payload["model"] = model;
             byte[] bytes = Encoding.UTF8.GetBytes(json.Serialize(payload));
             req.ContentLength = bytes.Length;
             using (Stream s = req.GetRequestStream())
@@ -252,6 +260,10 @@ namespace AgyOrb
         private readonly TextBlock statusLabel;
         private readonly Ellipse statusDot;
         private readonly Button sessionBtn;
+        private readonly Border stepsCard;
+        private readonly StackPanel stepsPanel;
+        private string lastStepsSignature = "";
+        private readonly Button modelBtn;
         private readonly ScrollViewer sessionDrawer;
         private readonly StackPanel sessionListPanel;
         private bool sessionDrawerOpen = false;
@@ -302,6 +314,7 @@ namespace AgyOrb
 
             Grid root = new Grid();
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(58) });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -397,13 +410,27 @@ namespace AgyOrb
             Grid.SetRow(selectorBar, 1);
             root.Children.Add(selectorBar);
 
+            // Live long-task steps checklist card
+            stepsCard = new Border();
+            stepsCard.Visibility = Visibility.Collapsed;
+            stepsCard.Margin = new Thickness(12, 8, 12, 0);
+            stepsCard.Padding = new Thickness(10, 8, 10, 8);
+            stepsCard.CornerRadius = new CornerRadius(12);
+            stepsCard.Background = new SolidColorBrush(Color.FromArgb(200, 30, 25, 56));
+            stepsCard.BorderBrush = new SolidColorBrush(Color.FromArgb(115, 167, 139, 250));
+            stepsCard.BorderThickness = new Thickness(1);
+            stepsPanel = new StackPanel();
+            stepsCard.Child = stepsPanel;
+            Grid.SetRow(stepsCard, 2);
+            root.Children.Add(stepsCard);
+
             // Messages area
             scrollViewer = new ScrollViewer();
             scrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             scrollViewer.Padding = new Thickness(12, 10, 12, 10);
             msgPanel = new StackPanel();
             scrollViewer.Content = msgPanel;
-            Grid.SetRow(scrollViewer, 2);
+            Grid.SetRow(scrollViewer, 3);
             root.Children.Add(scrollViewer);
 
             // Antigravity-style in-panel conversation list drawer
@@ -414,7 +441,7 @@ namespace AgyOrb
             sessionDrawer.Background = new SolidColorBrush(Color.FromArgb(245, 16, 14, 30));
             sessionListPanel = new StackPanel();
             sessionDrawer.Content = sessionListPanel;
-            Grid.SetRow(sessionDrawer, 2);
+            Grid.SetRow(sessionDrawer, 3);
             root.Children.Add(sessionDrawer);
 
             // Input bar
@@ -428,6 +455,7 @@ namespace AgyOrb
 
             Grid inputGrid = new Grid();
             inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -447,12 +475,30 @@ namespace AgyOrb
             Grid.SetColumn(inputBox, 0);
             inputGrid.Children.Add(inputBox);
 
+            modelBtn = new Button();
+            modelBtn.Content = "模型 ▾";
+            modelBtn.ToolTip = "選擇發送訊息時使用的模型";
+            modelBtn.Height = 30;
+            modelBtn.Padding = new Thickness(8, 0, 8, 0);
+            modelBtn.Margin = new Thickness(6, 0, 0, 0);
+            modelBtn.Foreground = new SolidColorBrush(Color.FromRgb(221, 214, 254));
+            modelBtn.Background = new SolidColorBrush(Color.FromArgb(95, 58, 45, 102));
+            modelBtn.FontSize = 11;
+            modelBtn.FontFamily = new FontFamily("Microsoft JhengHei UI");
+            modelBtn.BorderThickness = new Thickness(0);
+            modelBtn.Cursor = Cursors.Hand;
+            modelBtn.Template = MakeRoundedButtonTemplate(10);
+            modelBtn.VerticalAlignment = VerticalAlignment.Bottom;
+            modelBtn.Click += (s, e) => OpenModelMenu();
+            Grid.SetColumn(modelBtn, 1);
+            inputGrid.Children.Add(modelBtn);
+
             micBtn = new Button();
             micBtn.Content = "🎤";
             micBtn.ToolTip = "語音輸入（喚出 Windows 語音輸入 Win+H，支援廣東話／國語／英文）";
             micBtn.Width = 32;
             micBtn.Height = 30;
-            micBtn.Margin = new Thickness(6, 0, 0, 0);
+            micBtn.Margin = new Thickness(5, 0, 0, 0);
             micBtn.Foreground = new SolidColorBrush(Color.FromRgb(245, 240, 255));
             micBtn.Background = new SolidColorBrush(Color.FromArgb(110, 139, 92, 246));
             micBtn.FontSize = 13;
@@ -461,12 +507,12 @@ namespace AgyOrb
             micBtn.Template = MakeRoundedButtonTemplate(11);
             micBtn.VerticalAlignment = VerticalAlignment.Bottom;
             micBtn.Click += (s, e) => StartVoiceInput();
-            Grid.SetColumn(micBtn, 1);
+            Grid.SetColumn(micBtn, 2);
             inputGrid.Children.Add(micBtn);
 
             sendBtn = new Button();
             sendBtn.Content = "發送";
-            sendBtn.Margin = new Thickness(6, 0, 0, 0);
+            sendBtn.Margin = new Thickness(5, 0, 0, 0);
             sendBtn.Padding = new Thickness(12, 6, 12, 6);
             sendBtn.Foreground = Brushes.White;
             sendBtn.FontSize = 12;
@@ -481,11 +527,11 @@ namespace AgyOrb
             sendBtn.Template = MakeRoundedButtonTemplate(11);
             sendBtn.VerticalAlignment = VerticalAlignment.Bottom;
             sendBtn.Click += (s, e) => DoSend();
-            Grid.SetColumn(sendBtn, 2);
+            Grid.SetColumn(sendBtn, 3);
             inputGrid.Children.Add(sendBtn);
 
             inputWrap.Child = inputGrid;
-            Grid.SetRow(inputWrap, 3);
+            Grid.SetRow(inputWrap, 4);
             root.Children.Add(inputWrap);
 
             outer.Child = root;
@@ -578,6 +624,98 @@ namespace AgyOrb
             outerCard.BeginAnimation(UIElement.OpacityProperty, fade);
             panelScale.BeginAnimation(ScaleTransform.ScaleXProperty, sx);
             panelScale.BeginAnimation(ScaleTransform.ScaleYProperty, sy);
+        }
+
+        public void UpdateModelLabel(string modelId)
+        {
+            if (string.IsNullOrEmpty(modelId)) modelBtn.Content = "預設 ▾";
+            else if (modelId == "flash_lite") modelBtn.Content = "Lite ▾";
+            else if (modelId == "flash") modelBtn.Content = "Flash ▾";
+            else if (modelId == "pro") modelBtn.Content = "Pro ▾";
+            else modelBtn.Content = modelId + " ▾";
+        }
+
+        private void OpenModelMenu()
+        {
+            ContextMenu menu = new ContextMenu();
+            menu.Background = new SolidColorBrush(Color.FromRgb(28, 23, 50));
+            menu.BorderBrush = new SolidColorBrush(Color.FromRgb(139, 92, 246));
+            menu.PlacementTarget = modelBtn;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+
+            string[][] choices = new string[][] {
+                new string[] { "", "預設（跟隨主窗）" },
+                new string[] { "flash_lite", "Flash Lite（極速輕量）" },
+                new string[] { "flash", "Flash（日常均衡）" },
+                new string[] { "pro", "Pro（高階推理）" }
+            };
+            string cur = ownerOrb.SelectedModel;
+            for (int i = 0; i < choices.Length; i++)
+            {
+                string val = choices[i][0];
+                string lbl = choices[i][1];
+                MenuItem mi = new MenuItem();
+                mi.Header = (cur == val ? "✓ " : "    ") + lbl;
+                mi.Foreground = new SolidColorBrush(Color.FromRgb(240, 235, 255));
+                mi.Background = new SolidColorBrush(Color.FromRgb(28, 23, 50));
+                mi.FontFamily = new FontFamily("Microsoft JhengHei UI");
+                mi.FontSize = 12;
+                mi.Click += (s, e) => ownerOrb.SetSelectedModel(val);
+                menu.Items.Add(mi);
+            }
+            menu.IsOpen = true;
+        }
+
+        public void UpdateSteps(List<StepItem> steps)
+        {
+            if (steps == null || steps.Count == 0 || sessionDrawerOpen)
+            {
+                if (steps == null || steps.Count == 0) stepsCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+            StringBuilder sig = new StringBuilder();
+            int doneCount = 0;
+            for (int i = 0; i < steps.Count; i++)
+            {
+                sig.Append(steps[i].status).Append(':').Append(steps[i].title).Append('|');
+                if (steps[i].status == "done") doneCount++;
+            }
+            string s = sig.ToString();
+            if (s == lastStepsSignature && stepsCard.Visibility == Visibility.Visible) return;
+            lastStepsSignature = s;
+
+            stepsPanel.Children.Clear();
+            TextBlock hdr = new TextBlock
+            {
+                Text = "任務進度  " + doneCount + " / " + steps.Count,
+                Foreground = new SolidColorBrush(Color.FromRgb(196, 181, 253)),
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 4),
+                FontFamily = new FontFamily("Microsoft JhengHei UI")
+            };
+            stepsPanel.Children.Add(hdr);
+
+            for (int i = 0; i < steps.Count; i++)
+            {
+                StepItem st = steps[i];
+                string icon = "○ ";
+                Color col = Color.FromRgb(156, 150, 184);
+                if (st.status == "done") { icon = "✓ "; col = Color.FromRgb(52, 211, 153); }
+                else if (st.status == "in_progress") { icon = "◐ "; col = Color.FromRgb(251, 191, 36); }
+                else if (st.status == "failed") { icon = "✕ "; col = Color.FromRgb(248, 113, 113); }
+                TextBlock row = new TextBlock
+                {
+                    Text = icon + st.title,
+                    Foreground = new SolidColorBrush(col),
+                    FontSize = 11.5,
+                    Margin = new Thickness(2, 1, 0, 1),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    FontFamily = new FontFamily("Microsoft JhengHei UI")
+                };
+                stepsPanel.Children.Add(row);
+            }
+            stepsCard.Visibility = Visibility.Visible;
         }
 
         public void FocusInput()
@@ -905,6 +1043,8 @@ namespace AgyOrb
         private bool isPolling = false;
         private string currentPhase = "offline";
         private bool autoHideEdge = true;
+        private string selectedModel = "";
+        public string SelectedModel { get { return selectedModel; } }
         private bool isDockedHidden = false;
         private bool dockedRight = true;
         private readonly DispatcherTimer hideTimer;
@@ -1076,6 +1216,7 @@ namespace AgyOrb
             RestorePosition();
 
             chatPanel = new ChatPanelWindow(this, avatarSource);
+            chatPanel.UpdateModelLabel(selectedModel);
 
             this.SourceInitialized += (s, e) =>
             {
@@ -1100,7 +1241,11 @@ namespace AgyOrb
                 {
                     JavaScriptSerializer js = new JavaScriptSerializer();
                     OrbConfig cfg = js.Deserialize<OrbConfig>(File.ReadAllText(configPath, Encoding.UTF8));
-                    if (cfg != null) autoHideEdge = cfg.autoHideEdge;
+                    if (cfg != null)
+                    {
+                        autoHideEdge = cfg.autoHideEdge;
+                        selectedModel = cfg.selectedModel ?? "";
+                    }
                     if (cfg != null && cfg.left >= work.Left - 20 && cfg.left <= work.Right - 40 && cfg.top >= work.Top - 20 && cfg.top <= work.Bottom - 40)
                     {
                         this.Left = cfg.left;
@@ -1120,7 +1265,7 @@ namespace AgyOrb
             try
             {
                 JavaScriptSerializer js = new JavaScriptSerializer();
-                OrbConfig cfg = new OrbConfig { left = this.Left, top = this.Top, autoHideEdge = autoHideEdge };
+                OrbConfig cfg = new OrbConfig { left = this.Left, top = this.Top, autoHideEdge = autoHideEdge, selectedModel = selectedModel };
                 File.WriteAllText(configPath, js.Serialize(cfg), Encoding.UTF8);
             }
             catch { }
@@ -1255,13 +1400,20 @@ namespace AgyOrb
             chatPanel.Top = panelTop;
         }
 
+        public void SetSelectedModel(string modelId)
+        {
+            selectedModel = modelId ?? "";
+            chatPanel.UpdateModelLabel(selectedModel);
+            SavePosition();
+        }
+
         public bool SendMessage(string text)
         {
             RuntimeInfo rt = client.LoadRuntime();
             if (rt == null) return false;
             try
             {
-                bool ok = client.SendMessage(rt, text);
+                bool ok = client.SendMessage(rt, text, selectedModel);
                 if (ok) Dispatcher.BeginInvoke(new Action(PollState));
                 return ok;
             }
@@ -1373,6 +1525,21 @@ namespace AgyOrb
                         }
                     }
                     chatPanel.UpdateSessions(sessions, activeId);
+
+                    List<StepItem> steps = new List<StepItem>();
+                    if (state.ContainsKey("liveSteps") && state["liveSteps"] is System.Collections.IList)
+                    {
+                        System.Collections.IList stArr = (System.Collections.IList)state["liveSteps"];
+                        for (int i = 0; i < stArr.Count; i++)
+                        {
+                            Dictionary<string, object> std = stArr[i] as Dictionary<string, object>;
+                            if (std == null) continue;
+                            string title = std.ContainsKey("title") && std["title"] != null ? std["title"].ToString() : "";
+                            string status = std.ContainsKey("status") && std["status"] != null ? std["status"].ToString() : "pending";
+                            if (!string.IsNullOrEmpty(title)) steps.Add(new StepItem { title = title, status = status });
+                        }
+                    }
+                    chatPanel.UpdateSteps(steps);
 
                     List<ChatMessage> msgs = new List<ChatMessage>();
                     if (state.ContainsKey("messages") && state["messages"] is System.Collections.IList)
