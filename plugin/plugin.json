@@ -1,0 +1,9 @@
+{
+  "name": "agy-orb",
+  "displayName": "Agy Orb",
+  "description": "Standalone always-on-top circular floating orb plugin for Google Antigravity on Windows: smooth animations, edge auto-hide, Antigravity-style conversation drawer, and voice typing.",
+  "version": "1.1.0",
+  "author": {
+    "name": "Agy Orb Contributors"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "command": "node",
+  "args": [
+    "server.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Agy Orb",
+  "description": "Standalone Antigravity floating orb backend and native WPF launcher."
+}
