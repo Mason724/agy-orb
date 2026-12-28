@@ -1,6 +1,9 @@
 AgyOrb.exe
+*.exe
 orb-config.json
 orb.log
 avatar.jpg
+voice/
+*.wav
 *.user
 *.tmp

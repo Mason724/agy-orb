@@ -14,9 +14,11 @@
 
 - **Zero third-party dependencies**: Native C# WPF executable (`AgyOrb.exe`, ~42 KB) + minimal Node.js ESM sidecar.
 - **Official local APIs only**: Connects directly to Antigravity's `ConversationService` (`ListConversations` / `CreateConversation`), reads `transcript.jsonl`, and sends messages via `agentapi send-message --as-user`.
-- **Smooth animations & edge auto-hide**: Rotating gradient ring, gentle breathing scale, chat panel fade+scale entrance, message bubble slide-in, and automatic edge tuck / hover peek.
+- **Smooth animations & 3-edge dock auto-hide**: Rotating gradient ring, gentle breathing scale, free multi-monitor dragging (`MonitorFromPoint`), automatic **left / right / top** edge dock & auto-hide (400 ms delay, ~12 px glowing peek strip), and smart panel expand direction.
+- **20s smart panel auto-hide**: Automatically collapses the chat panel after 20 seconds of inactivity — pauses while recording/transcribing, sending, running a task, hovering, or typing a draft.
+- **Global `F9` offline voice input (SenseVoice) + auto-paste**: Press **`F9`** anywhere to slide out the orb and open the panel without stealing focus (`ShowActivated = false`), record locally via MCI with 4 non-blocking beep cues, transcribe offline with **sherpa-onnx SenseVoice** (Cantonese / Mandarin / English), and automatically `Ctrl+V` paste back into your previous foreground window (`Win+H` fallback if offline model is not installed).
+- **Single-instance protection**: Built-in named `Mutex` prevents duplicate orb instances.
 - **Antigravity-style conversation drawer**: Built-in list grouped by **Pinned / Running / Idle** with relative timestamps (`3m`, `2h`, `8d`) and active highlight border.
-- **Voice input**: Built-in microphone button triggering Windows Voice Typing (`Win+H`, supports Cantonese / Mandarin / English).
 - **Non-focus-stealing orb**: Uses `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW` + periodic `HWND_TOPMOST`.
 
 ---
@@ -61,20 +63,42 @@ Open **Settings → Plugins**, make sure **Agy Orb** is enabled. The floating or
 
 ---
 
+## Offline Voice Input Setup (Optional, Recommended)
+
+Without a local model, pressing **`F9`** or clicking 🎤 gracefully falls back to Windows Voice Typing (`Win+H`). For **faster, fully offline Cantonese / Mandarin / English recognition**:
+
+1. Download `sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts` (Windows x64) and `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17` from the [k2-fsa/sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases).
+2. Extract them next to `AgyOrb.exe` with the following layout:
+   ```text
+   agy-orb/
+   ├── AgyOrb.exe
+   └── voice/
+       ├── sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts/
+       │   └── bin/sherpa-onnx-offline.exe
+       └── sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/
+           ├── model.int8.onnx
+           └── tokens.txt
+   ```
+3. Press **`F9`** anywhere to start recording (high beep), press **`F9`** again to stop & transcribe (mid beep → done high beep), and the text automatically pastes back into your original cursor!
+
+---
+
 ## How to Use
 
 | Action | Result |
 | --- | --- |
-| **Hover edge orb** | Smoothly slides out from the screen edge |
-| **Move mouse away** | Auto-tucks back into the edge after ~0.9s (toggleable in right-click menu) |
-| **Drag the orb** | Move anywhere; snaps cleanly near left/right edges and saves position |
-| **Single-click orb** | Open / close the floating chat panel |
+| **Press `F9` anywhere** | Slides out orb & opens panel without stealing focus, toggles voice recording, and auto-pastes (`Ctrl+V`) back to your previous window |
+| **Hover edge orb** | Smoothly slides out from the left / right / top screen edge |
+| **Move mouse away** | Auto-tucks into the docked edge after ~400 ms as a ~12 px glowing strip (toggleable in right-click menu) |
+| **Drag the orb** | Move freely across monitors; snaps within 20 px of left/right/top edge, undocks past 28 px, and saves position (`orb-config.json`) |
+| **Single-click orb** | Open / close the floating chat panel (smart expand direction based on docked edge) |
+| **Auto-hide panel** | Automatically collapses after 20 s of inactivity (unless recording, sending, running a task, hovering, or typing) |
 | **Click `▾` title bar** | Open the Antigravity-style conversation switcher (Pinned / Running / Idle) |
 | **Click `+`** | Start a new conversation |
-| **Click 🎤** | Focus input box and trigger Windows Voice Typing (`Win+H`) |
+| **Click 🎤** | Toggle voice input directly into the panel input box |
 | **Enter / Shift+Enter** | Send message / insert newline |
 | **Esc** | Collapse chat panel |
-| **Right-click orb** | Open/close chat, new conversation, toggle edge auto-hide, dock left/right, exit |
+| **Right-click orb** | Open/close chat, voice input (`F9`), new conversation, toggle edge auto-hide, dock left/right/top, exit |
 
 ---
 
@@ -96,10 +120,13 @@ Open **Settings → Plugins**, make sure **Agy Orb** is enabled. The floating or
 4. **重啟 Antigravity**：到「設定 → 外掛」確認 **Agy Orb** 已啟用，以後打開 Antigravity 就會自動啟動懸浮球！
 
 ### 常用操作
-- **滑鼠靠近側邊圓球**：平滑滑出；移開約 0.9 秒自動半收起（右鍵可開關）。
-- **單擊圓球**：展開／收起毛玻璃對話窗；**按住拖動**可任意移動並記憶位置。
+- **按 `F9` 全局語音輸入**：滑出懸浮球並打開對話面板（不搶原視窗焦點），支援本地離線 **SenseVoice** 辨識（廣東話／國語／英文），完成後自動 `Ctrl+V` 貼回原本游標位置（未放模型時自動退回 `Win+H`）。
+- **自由拖曳 & 三邊靠邊自動隱藏**：支援多螢幕拖曳；靠近螢幕**左／右／上邊緣** `<= 20 px` 自動吸附，滑鼠移開約 400 ms 後縮成 ~12 px 發光露頭，移入即滑出；拖離超過 28 px 解除停靠。
+- **對話面板 20 秒自動隱藏**：無操作 20 秒自動收起面板並縮回靠邊懸浮球（錄音／轉寫中、送出中、任務執行中、滑鼠停留或打字草稿時不會誤收）。
+- **單實例保護**：內建具名 `Mutex`，防止重複開啟多顆懸浮球。
+- **單擊圓球**：展開／收起毛玻璃對話窗（依停靠邊智慧決定展開方向）。
 - **點頂部 `▾` 按鈕**：打開同款 **Antigravity 風格對話清單**（已釘選／執行中／閒置＋相對時間）。
-- **點 🎤 按鈕**：一鍵喚出 Windows 內建語音輸入（`Win + H`，支援廣東話／國語／英文）。
+- **點 🎤 按鈕**：直接把語音辨識結果輸入到面板輸入框。
 - **`Enter` 發送**、`Shift + Enter` 換行、`Esc` 收起視窗。
 
 ## License

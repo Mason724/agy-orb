@@ -32,6 +32,7 @@ namespace AgyOrb
         public double top = -1;
         public bool autoHideEdge = true;
         public string selectedModel = "";
+        public string dockEdge = "none";
     }
 
     public class StepItem
@@ -84,10 +85,12 @@ namespace AgyOrb
         public const uint SWP_SHOWWINDOW = 0x0040;
         public const int WM_HOTKEY = 0x0312;
         public const int HOTKEY_ID_VOICE = 0x4156;
+        public const uint MOD_NONE = 0x0000;
         public const uint MOD_ALT = 0x0001;
         public const uint VK_V = 0x56;
+        public const uint VK_F9 = 0x78;
 
-        [DllImport("user32.dll")]
+        [DllImport("user32.dll", SetLastError = true)]
         public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
 
         [DllImport("user32.dll")]
@@ -102,12 +105,58 @@ namespace AgyOrb
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
         public const byte VK_LWIN = 0x5B;
         public const byte VK_H = 0x48;
+        public const byte VK_CONTROL = 0x11;
         public const uint KEYEVENTF_KEYUP = 0x0002;
 
         [DllImport("user32.dll")]
         public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        [DllImport("winmm.dll", CharSet = CharSet.Auto)]
+        public static extern int mciSendString(string command, StringBuilder buffer, int bufferSize, IntPtr hwndCallback);
+
+        [DllImport("winmm.dll", CharSet = CharSet.Auto)]
+        public static extern bool mciGetErrorString(int errorCode, StringBuilder errorText, int errorTextSize);
+
+        public static string GetMciError(int errorCode)
+        {
+            try
+            {
+                StringBuilder sb = new StringBuilder(256);
+                if (mciGetErrorString(errorCode, sb, sb.Capacity)) return sb.ToString();
+            }
+            catch { }
+            return "Unknown MCI error";
+        }
+
+        public static void LogOrb(string message)
+        {
+            try
+            {
+                string logPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "orb.log");
+                File.AppendAllText(logPath, DateTime.Now.ToString("s") + " " + message + Environment.NewLine, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        public static void PlayBeep(int frequency, int durationMs)
+        {
+            Task.Factory.StartNew(() =>
+            {
+                try
+                {
+                    Console.Beep(frequency, durationMs);
+                }
+                catch { }
+            });
+        }
 
         public static void TriggerVoiceTyping()
         {
@@ -117,13 +166,89 @@ namespace AgyOrb
             keybd_event(VK_H, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
             keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        public struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        public const uint MONITOR_DEFAULTTONEAREST = 2;
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        public static Rect GetWorkAreaForPoint(int screenX, int screenY, double dpiX, double dpiY)
+        {
+            try
+            {
+                POINT pt = new POINT { X = screenX, Y = screenY };
+                IntPtr hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                if (hMon != IntPtr.Zero)
+                {
+                    MONITORINFO mi = new MONITORINFO();
+                    mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                    if (GetMonitorInfo(hMon, ref mi))
+                    {
+                        double dx = dpiX > 0 ? dpiX : 1.0;
+                        double dy = dpiY > 0 ? dpiY : 1.0;
+                        return new Rect(
+                            mi.rcWork.Left / dx,
+                            mi.rcWork.Top / dy,
+                            (mi.rcWork.Right - mi.rcWork.Left) / dx,
+                            (mi.rcWork.Bottom - mi.rcWork.Top) / dy);
+                    }
+                }
+            }
+            catch { }
+            return SystemParameters.WorkArea;
+        }
+
+        public static void SendCtrlV()
+        {
+            keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
+            keybd_event((byte)VK_V, 0, 0, UIntPtr.Zero);
+            System.Threading.Thread.Sleep(40);
+            keybd_event((byte)VK_V, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        }
     }
 
     public class Program
     {
+        private static System.Threading.Mutex singleInstanceMutex;
+
         [STAThread]
         public static void Main()
         {
+            bool createdNew;
+            singleInstanceMutex = new System.Threading.Mutex(true, @"Local\AgyOrb_SingleInstance_Mutex", out createdNew);
+            if (!createdNew)
+            {
+                return;
+            }
             ServicePointManager.Expect100Continue = false;
             Application app = new Application();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -139,7 +264,15 @@ namespace AgyOrb
             };
             OrbWindow orb = new OrbWindow();
             orb.Show();
-            app.Run();
+            try
+            {
+                app.Run();
+            }
+            finally
+            {
+                try { singleInstanceMutex.ReleaseMutex(); } catch { }
+                try { singleInstanceMutex.Dispose(); } catch { }
+            }
         }
     }
 
@@ -280,8 +413,13 @@ namespace AgyOrb
         private List<SessionItem> cachedSessions = new List<SessionItem>();
         private string cachedActiveId = "";
         private readonly Button micBtn;
+        private bool isRecordingVoice = false;
+        private bool isTranscribingVoice = false;
+        public bool IsVoiceBusy { get { return isRecordingVoice || isTranscribingVoice; } }
+        private string voiceWavPath = "";
         private string lastRenderSignature = "";
         private bool isSending = false;
+        private readonly DispatcherTimer autoHideTimer;
 
         public ChatPanelWindow(OrbWindow orb, ImageSource avatarSource)
         {
@@ -505,7 +643,7 @@ namespace AgyOrb
 
             micBtn = new Button();
             micBtn.Content = "🎤";
-            micBtn.ToolTip = "語音輸入（全局快捷鍵 Alt+V，支援廣東話／國語／英文）";
+            micBtn.ToolTip = "語音輸入（全局快捷鍵 F9，支援廣東話／國語／英文）";
             micBtn.Width = 32;
             micBtn.Height = 30;
             micBtn.Margin = new Thickness(5, 0, 0, 0);
@@ -555,6 +693,43 @@ namespace AgyOrb
                     e.Handled = true;
                 }
             };
+
+            autoHideTimer = new DispatcherTimer();
+            autoHideTimer.Interval = TimeSpan.FromSeconds(20);
+            autoHideTimer.Tick += (s, e) =>
+            {
+                if (!this.IsVisible)
+                {
+                    autoHideTimer.Stop();
+                    return;
+                }
+                if (IsVoiceBusy || isSending || ownerOrb.IsTaskRunning || this.IsMouseOver || (this.IsActive && !string.IsNullOrWhiteSpace(inputBox.Text)))
+                {
+                    ResetAutoHideTimer();
+                    return;
+                }
+                autoHideTimer.Stop();
+                this.Hide();
+                ownerOrb.OnVoiceFinished();
+            };
+
+            this.IsVisibleChanged += (s, e) =>
+            {
+                if (this.IsVisible) ResetAutoHideTimer();
+                else autoHideTimer.Stop();
+            };
+            this.MouseEnter += (s, e) => ResetAutoHideTimer();
+            this.MouseMove += (s, e) => ResetAutoHideTimer();
+            this.PreviewMouseDown += (s, e) => ResetAutoHideTimer();
+            this.PreviewKeyDown += (s, e) => ResetAutoHideTimer();
+            inputBox.TextChanged += (s, e) => ResetAutoHideTimer();
+        }
+
+        public void ResetAutoHideTimer()
+        {
+            if (!this.IsVisible || autoHideTimer == null) return;
+            autoHideTimer.Stop();
+            autoHideTimer.Start();
         }
 
         private Button MakeIconButton(string symbol, string tooltip)
@@ -621,6 +796,7 @@ namespace AgyOrb
                         statusLabel.Text = "發送失敗，請確認 Antigravity 已啟動";
                         statusDot.Fill = new SolidColorBrush(Color.FromRgb(244, 63, 94));
                     }
+                    ResetAutoHideTimer();
                 }));
             });
         }
@@ -634,6 +810,7 @@ namespace AgyOrb
             outerCard.BeginAnimation(UIElement.OpacityProperty, fade);
             panelScale.BeginAnimation(ScaleTransform.ScaleXProperty, sx);
             panelScale.BeginAnimation(ScaleTransform.ScaleYProperty, sy);
+            ResetAutoHideTimer();
         }
 
         public void UpdateModelLabel(string modelId)
@@ -764,14 +941,276 @@ namespace AgyOrb
             Keyboard.Focus(inputBox);
         }
 
-        public void StartVoiceInput()
+        private bool HasLocalSenseVoice(out string exePath, out string modelPath, out string tokensPath)
         {
-            this.Activate();
-            FocusInput();
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            exePath = System.IO.Path.Combine(baseDir, "voice", "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts", "bin", "sherpa-onnx-offline.exe");
+            string modelDir = System.IO.Path.Combine(baseDir, "voice", "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17");
+            modelPath = System.IO.Path.Combine(modelDir, "model.int8.onnx");
+            tokensPath = System.IO.Path.Combine(modelDir, "tokens.txt");
+            return File.Exists(exePath) && File.Exists(modelPath) && File.Exists(tokensPath);
+        }
+
+        private void ResetMicButton()
+        {
+            micBtn.Content = "🎤";
+            micBtn.Background = new SolidColorBrush(Color.FromArgb(180, 48, 36, 86));
+            micBtn.ToolTip = "本地 SenseVoice 語音輸入 (F9)";
+            micBtn.IsEnabled = true;
+            statusLabel.Text = "待機中";
+        }
+
+        public void StartVoiceInput(bool fromGlobalHotkey = false)
+        {
+            if (!fromGlobalHotkey)
+            {
+                this.Activate();
+                FocusInput();
+            }
+
+            string exePath, modelPath, tokensPath;
+            if (!HasLocalSenseVoice(out exePath, out modelPath, out tokensPath))
+            {
+                NativeMethods.LogOrb("[Voice] Local SenseVoice files missing (place under voice\\), falling back to Win+H"); statusLabel.Text = "未找到離線模型，改用 Win+H";
+                Task.Factory.StartNew(() =>
+                {
+                    System.Threading.Thread.Sleep(80);
+                    NativeMethods.TriggerVoiceTyping();
+                });
+                return;
+            }
+
+            if (isTranscribingVoice) return;
+
+            if (!isRecordingVoice)
+            {
+                try
+                {
+                    voiceWavPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "agy_voice_" + DateTime.Now.Ticks + ".wav");
+                    NativeMethods.mciSendString("close agyrec", null, 0, IntPtr.Zero);
+                    int r1 = NativeMethods.mciSendString("open new Type waveaudio Alias agyrec", null, 0, IntPtr.Zero);
+                    int rSet = NativeMethods.mciSendString("set agyrec bitspersample 16 channels 1 samplespersec 16000 alignment 2 bytespersec 32000", null, 0, IntPtr.Zero);
+                    int r2 = NativeMethods.mciSendString("record agyrec", null, 0, IntPtr.Zero);
+                    if (rSet != 0)
+                    {
+                        NativeMethods.LogOrb("[Voice] mci set warning rc=" + rSet + " (" + NativeMethods.GetMciError(rSet) + ")");
+                    }
+                    if (r1 != 0 || r2 != 0)
+                    {
+                        NativeMethods.LogOrb("[Voice] mci start failed open=" + r1 + " (" + NativeMethods.GetMciError(r1) + ") record=" + r2 + " (" + NativeMethods.GetMciError(r2) + ")");
+                        NativeMethods.mciSendString("close agyrec", null, 0, IntPtr.Zero);
+                        NativeMethods.PlayBeep(330, 90);
+                        ResetMicButton();
+                        statusLabel.Text = "麥克風啟動失敗";
+                        ownerOrb.OnVoiceFinished();
+                        return;
+                    }
+                    isRecordingVoice = true;
+                    micBtn.Content = "■";
+                    micBtn.Background = new SolidColorBrush(Color.FromArgb(230, 225, 29, 72));
+                    micBtn.ToolTip = "停止錄音並轉文字 (F9)";
+                    statusLabel.Text = "錄音中… (再按停止)";
+                    statusDot.Fill = new SolidColorBrush(Color.FromRgb(244, 63, 94));
+                    NativeMethods.PlayBeep(880, 70);
+                }
+                catch (Exception ex)
+                {
+                    NativeMethods.LogOrb("[Voice] start exception: " + ex);
+                    NativeMethods.PlayBeep(330, 90);
+                    isRecordingVoice = false;
+                    ResetMicButton();
+                    ownerOrb.OnVoiceFinished();
+                }
+                return;
+            }
+
+            // Stop recording & save WAV on the UI thread (MCI aliases are per-thread in Windows)
+            isRecordingVoice = false;
+            string wavToRead = voiceWavPath;
+            int rStop = -1;
+            int rSave = -1;
+            int rClose = -1;
+            try
+            {
+                rStop = NativeMethods.mciSendString("stop agyrec", null, 0, IntPtr.Zero);
+                rSave = NativeMethods.mciSendString("save agyrec \"" + wavToRead + "\"", null, 0, IntPtr.Zero);
+                rClose = NativeMethods.mciSendString("close agyrec", null, 0, IntPtr.Zero);
+                if (rStop != 0)
+                {
+                    NativeMethods.LogOrb("[Voice] mci stop warning rc=" + rStop + " (" + NativeMethods.GetMciError(rStop) + ")");
+                }
+                if (rClose != 0)
+                {
+                    NativeMethods.LogOrb("[Voice] mci close warning rc=" + rClose + " (" + NativeMethods.GetMciError(rClose) + ")");
+                }
+                if (rSave != 0 || !File.Exists(wavToRead))
+                {
+                    NativeMethods.LogOrb("[Voice] mci save failed rc=" + rSave + " (" + NativeMethods.GetMciError(rSave) + ") exists=" + File.Exists(wavToRead) + " path=" + wavToRead);
+                    NativeMethods.PlayBeep(330, 90);
+                    ResetMicButton();
+                    statusLabel.Text = "錄音儲存失敗";
+                    statusDot.Fill = new SolidColorBrush(Color.FromRgb(244, 63, 94));
+                    ownerOrb.OnVoiceFinished();
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                NativeMethods.LogOrb("[Voice] stop/save exception: " + ex);
+                try { NativeMethods.mciSendString("close agyrec", null, 0, IntPtr.Zero); } catch { }
+                NativeMethods.PlayBeep(330, 90);
+                ResetMicButton();
+                statusLabel.Text = "錄音儲存失敗";
+                statusDot.Fill = new SolidColorBrush(Color.FromRgb(244, 63, 94));
+                ownerOrb.OnVoiceFinished();
+                return;
+            }
+
+            // Transcribe saved WAV with local SenseVoice on a background thread
+            isTranscribingVoice = true;
+            micBtn.Content = "…";
+            micBtn.IsEnabled = false;
+            statusLabel.Text = "本機辨識中…";
+            statusDot.Fill = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+            NativeMethods.PlayBeep(620, 60);
+
             Task.Factory.StartNew(() =>
             {
-                System.Threading.Thread.Sleep(80);
-                NativeMethods.TriggerVoiceTyping();
+                string recognized = "";
+                try
+                {
+                    System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo();
+                    psi.FileName = exePath;
+                    psi.Arguments = string.Format("--tokens=\"{0}\" --sense-voice-model=\"{1}\" --sense-voice-use-itn=1 --num-threads=4 \"{2}\"", tokensPath, modelPath, wavToRead);
+                    psi.WorkingDirectory = System.IO.Path.GetDirectoryName(exePath);
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    psi.StandardOutputEncoding = Encoding.UTF8;
+                    psi.StandardErrorEncoding = Encoding.UTF8;
+
+                    using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(psi))
+                    {
+                        // Read stdout and stderr concurrently to avoid pipe deadlocks
+                        Task<string> stderrTask = Task.Factory.StartNew(() => p.StandardError.ReadToEnd());
+                        string stdout = p.StandardOutput.ReadToEnd();
+                        bool exited = p.WaitForExit(15000);
+                        string stderr = "";
+                        if (!exited)
+                        {
+                            NativeMethods.LogOrb("[Voice] sherpa-onnx-offline timed out after 15s");
+                            try { p.Kill(); } catch { }
+                        }
+                        try
+                        {
+                            stderrTask.Wait(2000);
+                            if (stderrTask.IsCompleted) stderr = stderrTask.Result;
+                        }
+                        catch { }
+
+                        if (exited && p.ExitCode != 0)
+                        {
+                            NativeMethods.LogOrb("[Voice] sherpa-onnx-offline exit=" + p.ExitCode + " stderr=" + stderr.Trim());
+                        }
+
+                        string combined = stdout + "\n" + stderr;
+                        string[] lines = combined.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                        JavaScriptSerializer ser = new JavaScriptSerializer();
+                        for (int i = lines.Length - 1; i >= 0; i--)
+                        {
+                            string ln = lines[i].Trim();
+                            if (ln.StartsWith("{") && ln.Contains("\"text\""))
+                            {
+                                Dictionary<string, object> obj = ser.Deserialize<Dictionary<string, object>>(ln);
+                                if (obj != null && obj.ContainsKey("text") && obj["text"] != null)
+                                {
+                                    recognized = obj["text"].ToString().Trim();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    NativeMethods.LogOrb("[Voice] transcribe exception: " + ex);
+                }
+                finally
+                {
+                    try { if (!string.IsNullOrEmpty(wavToRead) && File.Exists(wavToRead)) File.Delete(wavToRead); } catch { }
+                }
+
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    isTranscribingVoice = false;
+                    ResetMicButton();
+                    if (!string.IsNullOrEmpty(recognized))
+                    {
+                        NativeMethods.PlayBeep(1046, 60);
+                        if (!fromGlobalHotkey || (this.IsVisible && this.IsActive))
+                        {
+                            if (!string.IsNullOrEmpty(inputBox.Text) && !inputBox.Text.EndsWith(" "))
+                            {
+                                inputBox.Text += " ";
+                            }
+                            inputBox.Text += recognized;
+                            inputBox.CaretIndex = inputBox.Text.Length;
+                            FocusInput();
+                        }
+                        else
+                        {
+                            bool copied = false;
+                            for (int attempt = 0; attempt < 2 && !copied; attempt++)
+                            {
+                                try
+                                {
+                                    Clipboard.SetText(recognized);
+                                    copied = true;
+                                }
+                                catch (Exception ex)
+                                {
+                                    if (attempt == 0)
+                                    {
+                                        System.Threading.Thread.Sleep(30);
+                                    }
+                                    else
+                                    {
+                                        NativeMethods.LogOrb("[Voice] Clipboard.SetText failed: " + ex);
+                                    }
+                                }
+                            }
+                            if (copied)
+                            {
+                                IntPtr targetHwnd = ownerOrb.GetExternalPasteTargetHwnd();
+                                string preview = recognized.Length > 18 ? (recognized.Substring(0, 18) + "…") : recognized;
+                                statusLabel.Text = "已貼上：" + preview;
+                                NativeMethods.LogOrb("[Voice] pasted to active window (len=" + recognized.Length + ", hwnd=" + targetHwnd + ")");
+                                Task.Factory.StartNew(() =>
+                                {
+                                    System.Threading.Thread.Sleep(50);
+                                    if (targetHwnd != IntPtr.Zero && NativeMethods.GetForegroundWindow() != targetHwnd)
+                                    {
+                                        NativeMethods.SetForegroundWindow(targetHwnd);
+                                        System.Threading.Thread.Sleep(60);
+                                    }
+                                    NativeMethods.SendCtrlV();
+                                });
+                            }
+                            else
+                            {
+                                statusLabel.Text = "剪貼簿寫入失敗";
+                            }
+                        }
+                    }
+                    else
+                    {
+                        NativeMethods.PlayBeep(330, 90);
+                        statusLabel.Text = "未辨識到語音";
+                    }
+                    ResetAutoHideTimer();
+                    ownerOrb.OnVoiceFinished();
+                }));
             });
         }
 
@@ -967,6 +1406,7 @@ namespace AgyOrb
 
         public void UpdateStatus(string phaseText, Color dotColor)
         {
+            if (isRecordingVoice || isTranscribingVoice) return;
             statusLabel.Text = phaseText;
             statusDot.Fill = new SolidColorBrush(dotColor);
         }
@@ -989,7 +1429,7 @@ namespace AgyOrb
             {
                 TextBlock empty = new TextBlock
                 {
-                    Text = "主人好呀～在下面輸入訊息就能直接開始對話了 ✨",
+                    Text = "在下面輸入訊息就能直接開始對話 ✨",
                     Foreground = new SolidColorBrush(Color.FromRgb(180, 168, 220)),
                     FontSize = 12,
                     TextWrapping = TextWrapping.Wrap,
@@ -1134,11 +1574,35 @@ namespace AgyOrb
         private double startTop;
         private bool isPolling = false;
         private string currentPhase = "offline";
+        public bool IsTaskRunning
+        {
+            get
+            {
+                return currentPhase == "thinking" || currentPhase == "running_tool" || currentPhase == "streaming";
+            }
+        }
         private bool autoHideEdge = true;
         private string selectedModel = "";
         public string SelectedModel { get { return selectedModel; } }
+        private enum DockEdge
+        {
+            None,
+            Left,
+            Right,
+            Top
+        }
+
+        private const double DockSnapThreshold = 20.0;
+        private const double UndockThreshold = 28.0;
+        private const double EdgePeekOffset = 22.0;
+        private const double EdgeOpenMargin = 4.0;
+
         private bool isDockedHidden = false;
-        private bool dockedRight = true;
+        private bool isMouseOverOrb = false;
+        private IntPtr lastExternalForegroundHwnd = IntPtr.Zero;
+        private DockEdge dockEdge = DockEdge.None;
+        private double dockedLeft = -1;
+        private double dockedTop = -1;
         private readonly DispatcherTimer hideTimer;
         private readonly ScaleTransform orbScale;
         private readonly RotateTransform ringRotate;
@@ -1173,6 +1637,7 @@ namespace AgyOrb
             Grid canvas = new Grid();
             canvas.Width = 104;
             canvas.Height = 104;
+            canvas.Background = Brushes.Transparent;
             canvas.Cursor = Cursors.Hand;
             canvas.RenderTransformOrigin = new Point(0.5, 0.5);
             orbScale = new ScaleTransform(1.0, 1.0);
@@ -1250,12 +1715,14 @@ namespace AgyOrb
             canvas.MouseLeftButtonUp += Orb_MouseUp;
             canvas.MouseEnter += (s, e) =>
             {
+                isMouseOverOrb = true;
                 hideTimer.Stop();
                 if (isDockedHidden) PeekOutOrb();
             };
             canvas.MouseLeave += (s, e) =>
             {
-                if (autoHideEdge && !isDragging && !chatPanel.IsVisible)
+                isMouseOverOrb = false;
+                if (autoHideEdge && dockEdge != DockEdge.None && !isDragging && !chatPanel.IsVisible && !chatPanel.IsVoiceBusy)
                 {
                     hideTimer.Stop();
                     hideTimer.Start();
@@ -1263,11 +1730,11 @@ namespace AgyOrb
             };
 
             hideTimer = new DispatcherTimer();
-            hideTimer.Interval = TimeSpan.FromMilliseconds(900);
+            hideTimer.Interval = TimeSpan.FromMilliseconds(400);
             hideTimer.Tick += (s, e) =>
             {
                 hideTimer.Stop();
-                if (autoHideEdge && !isDragging && !chatPanel.IsVisible)
+                if (autoHideEdge && dockEdge != DockEdge.None && !isDragging && !chatPanel.IsVisible && !chatPanel.IsVoiceBusy)
                 {
                     TuckToEdge();
                 }
@@ -1279,7 +1746,7 @@ namespace AgyOrb
             mToggle.Click += (s, e) => ToggleChat();
             MenuItem mNew = new MenuItem { Header = "開啟新對話" };
             mNew.Click += (s, e) => { RequestNewSession(); ShowChatNearOrb(); };
-            MenuItem mVoice = new MenuItem { Header = "語音輸入 (Alt+V)" };
+            MenuItem mVoice = new MenuItem { Header = "語音輸入 (F9)" };
             mVoice.Click += (s, e) => TriggerVoiceFromHotkey();
             MenuItem mAutoHide = new MenuItem { Header = "側邊自動收起", IsCheckable = true, IsChecked = autoHideEdge };
             mAutoHide.Click += (s, e) =>
@@ -1287,12 +1754,14 @@ namespace AgyOrb
                 autoHideEdge = mAutoHide.IsChecked;
                 SavePosition();
                 if (!autoHideEdge && isDockedHidden) PeekOutOrb();
-                else if (autoHideEdge && !chatPanel.IsVisible) TuckToEdge();
+                else if (autoHideEdge && dockEdge != DockEdge.None && !chatPanel.IsVisible && !chatPanel.IsVoiceBusy) TuckToEdge();
             };
             MenuItem mRight = new MenuItem { Header = "貼靠螢幕右緣" };
-            mRight.Click += (s, e) => SnapToEdge(true);
+            mRight.Click += (s, e) => SnapToEdge(DockEdge.Right);
             MenuItem mLeft = new MenuItem { Header = "貼靠螢幕左緣" };
-            mLeft.Click += (s, e) => SnapToEdge(false);
+            mLeft.Click += (s, e) => SnapToEdge(DockEdge.Left);
+            MenuItem mTop = new MenuItem { Header = "貼靠螢幕頂緣" };
+            mTop.Click += (s, e) => SnapToEdge(DockEdge.Top);
             MenuItem mExit = new MenuItem { Header = "退出懸浮球" };
             mExit.Click += (s, e) => Application.Current.Shutdown();
             menu.Items.Add(mToggle);
@@ -1302,6 +1771,7 @@ namespace AgyOrb
             menu.Items.Add(new Separator());
             menu.Items.Add(mRight);
             menu.Items.Add(mLeft);
+            menu.Items.Add(mTop);
             menu.Items.Add(new Separator());
             menu.Items.Add(mExit);
             canvas.ContextMenu = menu;
@@ -1320,7 +1790,16 @@ namespace AgyOrb
                 NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE, exStyle | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE);
                 HwndSource hs = HwndSource.FromHwnd(hwnd);
                 if (hs != null) hs.AddHook(WndProc);
-                NativeMethods.RegisterHotKey(hwnd, NativeMethods.HOTKEY_ID_VOICE, NativeMethods.MOD_ALT, NativeMethods.VK_V);
+                bool hkOk = NativeMethods.RegisterHotKey(hwnd, NativeMethods.HOTKEY_ID_VOICE, NativeMethods.MOD_NONE, NativeMethods.VK_F9);
+                if (!hkOk)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    NativeMethods.LogOrb("[Hotkey] RegisterHotKey(F9) failed, win32Error=" + err);
+                }
+                else
+                {
+                    NativeMethods.LogOrb("[Hotkey] RegisterHotKey(F9) registered successfully");
+                }
             };
             this.Closed += (s, e) =>
             {
@@ -1339,9 +1818,68 @@ namespace AgyOrb
             PollState();
         }
 
+        private void GetDpiScale(out double dpiX, out double dpiY)
+        {
+            dpiX = 1.0;
+            dpiY = 1.0;
+            PresentationSource src = PresentationSource.FromVisual(this);
+            if (src != null && src.CompositionTarget != null)
+            {
+                dpiX = src.CompositionTarget.TransformToDevice.M11;
+                dpiY = src.CompositionTarget.TransformToDevice.M22;
+            }
+        }
+
+        private Rect GetWorkAreaForOrb(double left, double top)
+        {
+            double dpiX, dpiY;
+            GetDpiScale(out dpiX, out dpiY);
+            int cx = (int)Math.Round((left + this.Width / 2.0) * dpiX);
+            int cy = (int)Math.Round((top + this.Height / 2.0) * dpiY);
+            return NativeMethods.GetWorkAreaForPoint(cx, cy, dpiX, dpiY);
+        }
+
+        private static string DockEdgeToString(DockEdge edge)
+        {
+            switch (edge)
+            {
+                case DockEdge.Left: return "left";
+                case DockEdge.Right: return "right";
+                case DockEdge.Top: return "top";
+                default: return "none";
+            }
+        }
+
+        private static DockEdge ParseDockEdge(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return DockEdge.None;
+            string v = value.Trim().ToLowerInvariant();
+            if (v == "left") return DockEdge.Left;
+            if (v == "right") return DockEdge.Right;
+            if (v == "top") return DockEdge.Top;
+            return DockEdge.None;
+        }
+
+        private void ClearPositionAnimations()
+        {
+            double curLeft = this.Left;
+            double curTop = this.Top;
+            double curOpacity = this.Opacity;
+            this.BeginAnimation(Window.LeftProperty, null);
+            this.BeginAnimation(Window.TopProperty, null);
+            this.BeginAnimation(UIElement.OpacityProperty, null);
+            this.Left = curLeft;
+            this.Top = curTop;
+            this.Opacity = curOpacity;
+        }
+
         private void RestorePosition()
         {
             Rect work = SystemParameters.WorkArea;
+            double vsLeft = SystemParameters.VirtualScreenLeft;
+            double vsTop = SystemParameters.VirtualScreenTop;
+            double vsRight = vsLeft + SystemParameters.VirtualScreenWidth;
+            double vsBottom = vsTop + SystemParameters.VirtualScreenHeight;
             try
             {
                 if (File.Exists(configPath))
@@ -1352,12 +1890,14 @@ namespace AgyOrb
                     {
                         autoHideEdge = cfg.autoHideEdge;
                         selectedModel = cfg.selectedModel ?? "";
+                        dockEdge = ParseDockEdge(cfg.dockEdge);
                     }
-                    if (cfg != null && cfg.left >= work.Left - 20 && cfg.left <= work.Right - 40 && cfg.top >= work.Top - 20 && cfg.top <= work.Bottom - 40)
+                    if (cfg != null && cfg.left >= vsLeft - 20 && cfg.left <= vsRight - 24 && cfg.top >= vsTop - 20 && cfg.top <= vsBottom - 24)
                     {
                         this.Left = cfg.left;
                         this.Top = cfg.top;
-                        dockedRight = (this.Left + this.Width / 2) >= (work.Left + work.Width / 2);
+                        dockedLeft = this.Left;
+                        dockedTop = this.Top;
                         return;
                     }
                 }
@@ -1365,60 +1905,131 @@ namespace AgyOrb
             catch { }
             this.Left = work.Right - this.Width - 16;
             this.Top = work.Top + (work.Height - this.Height) * 0.22;
+            dockedLeft = this.Left;
+            dockedTop = this.Top;
+            dockEdge = DockEdge.Right;
         }
 
         private void SavePosition()
         {
             try
             {
+                double saveLeft = (dockedLeft > -10000 && !isDockedHidden) ? this.Left : dockedLeft;
+                double saveTop = (dockedTop > -10000 && !isDockedHidden) ? this.Top : dockedTop;
+                if (double.IsNaN(saveLeft) || double.IsInfinity(saveLeft)) saveLeft = this.Left;
+                if (double.IsNaN(saveTop) || double.IsInfinity(saveTop)) saveTop = this.Top;
                 JavaScriptSerializer js = new JavaScriptSerializer();
-                OrbConfig cfg = new OrbConfig { left = this.Left, top = this.Top, autoHideEdge = autoHideEdge, selectedModel = selectedModel };
+                OrbConfig cfg = new OrbConfig
+                {
+                    left = saveLeft,
+                    top = saveTop,
+                    autoHideEdge = autoHideEdge,
+                    selectedModel = selectedModel,
+                    dockEdge = DockEdgeToString(dockEdge)
+                };
                 File.WriteAllText(configPath, js.Serialize(cfg), Encoding.UTF8);
             }
             catch { }
         }
 
-        private void AnimateLeft(double targetLeft, double targetOpacity, int ms)
+        private void AnimateEdge(double targetLeft, double targetTop, double targetOpacity, int ms)
         {
             CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            DoubleAnimation move = new DoubleAnimation(this.Left, targetLeft, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease };
+            DoubleAnimation moveX = new DoubleAnimation(this.Left, targetLeft, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease };
+            DoubleAnimation moveY = new DoubleAnimation(this.Top, targetTop, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease };
             DoubleAnimation fade = new DoubleAnimation(this.Opacity, targetOpacity, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease };
-            this.BeginAnimation(Window.LeftProperty, move);
+            this.BeginAnimation(Window.LeftProperty, moveX);
+            this.BeginAnimation(Window.TopProperty, moveY);
             this.BeginAnimation(UIElement.OpacityProperty, fade);
         }
 
         private void TuckToEdge()
         {
-            Rect work = SystemParameters.WorkArea;
-            dockedRight = (this.Left + this.Width / 2) >= (work.Left + work.Width / 2);
-            double targetLeft = dockedRight ? (work.Right - 36) : (work.Left - this.Width + 36);
+            if (dockEdge == DockEdge.None || !autoHideEdge || isDragging || chatPanel.IsVisible || chatPanel.IsVoiceBusy) return;
+            Rect work = GetWorkAreaForOrb(dockedLeft, dockedTop);
+            double targetLeft = dockedLeft;
+            double targetTop = dockedTop;
+            if (dockEdge == DockEdge.Right)
+            {
+                targetLeft = work.Right - EdgePeekOffset;
+            }
+            else if (dockEdge == DockEdge.Left)
+            {
+                targetLeft = work.Left - this.Width + EdgePeekOffset;
+            }
+            else if (dockEdge == DockEdge.Top)
+            {
+                targetTop = work.Top - this.Height + EdgePeekOffset;
+            }
             isDockedHidden = true;
-            AnimateLeft(targetLeft, 0.72, 260);
+            AnimateEdge(targetLeft, targetTop, 0.85, 220);
         }
 
         private void PeekOutOrb()
         {
-            Rect work = SystemParameters.WorkArea;
-            double targetLeft = dockedRight ? (work.Right - this.Width - 10) : (work.Left + 10);
+            if (dockEdge == DockEdge.None)
+            {
+                isDockedHidden = false;
+                this.Opacity = 1.0;
+                return;
+            }
+            Rect work = GetWorkAreaForOrb(dockedLeft, dockedTop);
+            double targetLeft = dockedLeft;
+            double targetTop = dockedTop;
+            if (dockEdge == DockEdge.Right)
+            {
+                targetLeft = work.Right - this.Width - EdgeOpenMargin;
+            }
+            else if (dockEdge == DockEdge.Left)
+            {
+                targetLeft = work.Left + EdgeOpenMargin;
+            }
+            else if (dockEdge == DockEdge.Top)
+            {
+                targetTop = work.Top + EdgeOpenMargin;
+            }
+            dockedLeft = targetLeft;
+            dockedTop = targetTop;
             isDockedHidden = false;
-            AnimateLeft(targetLeft, 1.0, 220);
+            AnimateEdge(targetLeft, targetTop, 1.0, 180);
         }
 
-        private void SnapToEdge(bool rightEdge)
+        private void SnapToEdge(DockEdge edge)
         {
-            Rect work = SystemParameters.WorkArea;
-            dockedRight = rightEdge;
+            Rect work = GetWorkAreaForOrb(this.Left, this.Top);
+            dockEdge = edge;
             isDockedHidden = false;
-            this.BeginAnimation(Window.LeftProperty, null);
-            this.BeginAnimation(UIElement.OpacityProperty, null);
+            ClearPositionAnimations();
             this.Opacity = 1.0;
-            this.Left = rightEdge ? (work.Right - this.Width - 10) : (work.Left + 10);
+            if (edge == DockEdge.Right)
+            {
+                this.Left = work.Right - this.Width - EdgeOpenMargin;
+                if (this.Top < work.Top) this.Top = work.Top + EdgeOpenMargin;
+                if (this.Top + this.Height > work.Bottom) this.Top = work.Bottom - this.Height - EdgeOpenMargin;
+            }
+            else if (edge == DockEdge.Left)
+            {
+                this.Left = work.Left + EdgeOpenMargin;
+                if (this.Top < work.Top) this.Top = work.Top + EdgeOpenMargin;
+                if (this.Top + this.Height > work.Bottom) this.Top = work.Bottom - this.Height - EdgeOpenMargin;
+            }
+            else if (edge == DockEdge.Top)
+            {
+                this.Top = work.Top + EdgeOpenMargin;
+                if (this.Left < work.Left) this.Left = work.Left + EdgeOpenMargin;
+                if (this.Left + this.Width > work.Right) this.Left = work.Right - this.Width - EdgeOpenMargin;
+            }
+            dockedLeft = this.Left;
+            dockedTop = this.Top;
             SavePosition();
             if (chatPanel.IsVisible) PositionChatNearOrb();
         }
 
         private void Orb_MouseDown(object sender, MouseButtonEventArgs e)
         {
+            hideTimer.Stop();
+            ClearPositionAnimations();
+            this.Opacity = 1.0;
             isDragging = true;
             movedDuringDrag = false;
             dragStartScreen = PointToScreen(e.GetPosition(this));
@@ -1431,20 +2042,37 @@ namespace AgyOrb
         {
             if (!isDragging) return;
             Point curScreen = PointToScreen(e.GetPosition(this));
-            PresentationSource src = PresentationSource.FromVisual(this);
-            double dpiX = 1.0, dpiY = 1.0;
-            if (src != null && src.CompositionTarget != null)
-            {
-                dpiX = src.CompositionTarget.TransformToDevice.M11;
-                dpiY = src.CompositionTarget.TransformToDevice.M22;
-            }
+            double dpiX, dpiY;
+            GetDpiScale(out dpiX, out dpiY);
             double dx = (curScreen.X - dragStartScreen.X) / dpiX;
             double dy = (curScreen.Y - dragStartScreen.Y) / dpiY;
             if (Math.Abs(dx) > 4 || Math.Abs(dy) > 4) movedDuringDrag = true;
             if (movedDuringDrag)
             {
-                this.Left = startLeft + dx;
-                this.Top = startTop + dy;
+                double nextLeft = startLeft + dx;
+                double nextTop = startTop + dy;
+                double vsLeft = SystemParameters.VirtualScreenLeft;
+                double vsTop = SystemParameters.VirtualScreenTop;
+                double vsRight = vsLeft + SystemParameters.VirtualScreenWidth;
+                double vsBottom = vsTop + SystemParameters.VirtualScreenHeight;
+                if (nextLeft < vsLeft - this.Width + EdgePeekOffset) nextLeft = vsLeft - this.Width + EdgePeekOffset;
+                if (nextLeft > vsRight - EdgePeekOffset) nextLeft = vsRight - EdgePeekOffset;
+                if (nextTop < vsTop - this.Height + EdgePeekOffset) nextTop = vsTop - this.Height + EdgePeekOffset;
+                if (nextTop > vsBottom - EdgePeekOffset) nextTop = vsBottom - EdgePeekOffset;
+
+                this.Left = nextLeft;
+                this.Top = nextTop;
+
+                Rect work = GetWorkAreaForOrb(this.Left, this.Top);
+                double distLeft = this.Left - work.Left;
+                double distRight = work.Right - (this.Left + this.Width);
+                double distTop = this.Top - work.Top;
+                if (distLeft > UndockThreshold && distRight > UndockThreshold && distTop > UndockThreshold)
+                {
+                    dockEdge = DockEdge.None;
+                    isDockedHidden = false;
+                }
+
                 if (chatPanel.IsVisible) PositionChatNearOrb();
             }
         }
@@ -1456,17 +2084,76 @@ namespace AgyOrb
             ((UIElement)sender).ReleaseMouseCapture();
             if (movedDuringDrag)
             {
-                Rect work = SystemParameters.WorkArea;
-                if (this.Left < work.Left + 60) this.Left = work.Left + 4;
-                else if (this.Left + this.Width > work.Right - 60) this.Left = work.Right - this.Width - 4;
-                if (this.Top < work.Top) this.Top = work.Top + 4;
-                if (this.Top + this.Height > work.Bottom) this.Top = work.Bottom - this.Height - 4;
+                Rect work = GetWorkAreaForOrb(this.Left, this.Top);
+                double distLeft = this.Left - work.Left;
+                double distRight = work.Right - (this.Left + this.Width);
+                double distTop = this.Top - work.Top;
+
+                DockEdge newEdge = dockEdge;
+                double minDist = double.MaxValue;
+                if (distLeft <= DockSnapThreshold && distLeft < minDist)
+                {
+                    minDist = distLeft;
+                    newEdge = DockEdge.Left;
+                }
+                if (distRight <= DockSnapThreshold && distRight < minDist)
+                {
+                    minDist = distRight;
+                    newEdge = DockEdge.Right;
+                }
+                if (distTop <= DockSnapThreshold && distTop < minDist)
+                {
+                    minDist = distTop;
+                    newEdge = DockEdge.Top;
+                }
+                if (minDist == double.MaxValue && distLeft > UndockThreshold && distRight > UndockThreshold && distTop > UndockThreshold)
+                {
+                    newEdge = DockEdge.None;
+                }
+
+                dockEdge = newEdge;
+                isDockedHidden = false;
+
+                if (dockEdge == DockEdge.Left)
+                {
+                    this.Left = work.Left + EdgeOpenMargin;
+                    if (this.Top < work.Top) this.Top = work.Top + EdgeOpenMargin;
+                    if (this.Top + this.Height > work.Bottom) this.Top = work.Bottom - this.Height - EdgeOpenMargin;
+                }
+                else if (dockEdge == DockEdge.Right)
+                {
+                    this.Left = work.Right - this.Width - EdgeOpenMargin;
+                    if (this.Top < work.Top) this.Top = work.Top + EdgeOpenMargin;
+                    if (this.Top + this.Height > work.Bottom) this.Top = work.Bottom - this.Height - EdgeOpenMargin;
+                }
+                else if (dockEdge == DockEdge.Top)
+                {
+                    this.Top = work.Top + EdgeOpenMargin;
+                    if (this.Left < work.Left) this.Left = work.Left + EdgeOpenMargin;
+                    if (this.Left + this.Width > work.Right) this.Left = work.Right - this.Width - EdgeOpenMargin;
+                }
+                else
+                {
+                    if (this.Left < work.Left) this.Left = work.Left + EdgeOpenMargin;
+                    if (this.Left + this.Width > work.Right) this.Left = work.Right - this.Width - EdgeOpenMargin;
+                    if (this.Top < work.Top) this.Top = work.Top + EdgeOpenMargin;
+                    if (this.Top + this.Height > work.Bottom) this.Top = work.Bottom - this.Height - EdgeOpenMargin;
+                }
+
+                dockedLeft = this.Left;
+                dockedTop = this.Top;
                 SavePosition();
                 if (chatPanel.IsVisible) PositionChatNearOrb();
+                if (autoHideEdge && dockEdge != DockEdge.None && !chatPanel.IsVisible && !chatPanel.IsVoiceBusy)
+                {
+                    hideTimer.Stop();
+                    hideTimer.Start();
+                }
             }
             else
             {
-                ToggleChat();
+                if (isDockedHidden) PeekOutOrb();
+                else ToggleChat();
             }
         }
 
@@ -1492,10 +2179,62 @@ namespace AgyOrb
             return IntPtr.Zero;
         }
 
+        public void OnVoiceFinished()
+        {
+            if (autoHideEdge && dockEdge != DockEdge.None && !isDragging && !chatPanel.IsVisible && !chatPanel.IsVoiceBusy && !isMouseOverOrb)
+            {
+                hideTimer.Stop();
+                hideTimer.Start();
+            }
+        }
+
+        public IntPtr GetExternalPasteTargetHwnd()
+        {
+            IntPtr orbHwnd = new WindowInteropHelper(this).Handle;
+            IntPtr chatHwnd = new WindowInteropHelper(chatPanel).Handle;
+            if (lastExternalForegroundHwnd != IntPtr.Zero && lastExternalForegroundHwnd != orbHwnd && lastExternalForegroundHwnd != chatHwnd)
+            {
+                return lastExternalForegroundHwnd;
+            }
+            return IntPtr.Zero;
+        }
+
         private void TriggerVoiceFromHotkey()
         {
-            ShowChatNearOrb();
-            chatPanel.StartVoiceInput();
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            IntPtr orbHwnd = new WindowInteropHelper(this).Handle;
+            IntPtr chatHwnd = new WindowInteropHelper(chatPanel).Handle;
+            if (fg != IntPtr.Zero && fg != orbHwnd && fg != chatHwnd)
+            {
+                lastExternalForegroundHwnd = fg;
+            }
+
+            hideTimer.Stop();
+            if (isDockedHidden)
+            {
+                PeekOutOrb();
+            }
+            if (!chatPanel.IsVisible)
+            {
+                PositionChatNearOrb();
+                bool prevShowActivated = chatPanel.ShowActivated;
+                chatPanel.ShowActivated = false;
+                try
+                {
+                    chatPanel.Show();
+                    chatPanel.AnimateOpen();
+                }
+                finally
+                {
+                    chatPanel.ShowActivated = prevShowActivated;
+                }
+                PollState();
+            }
+            chatPanel.StartVoiceInput(true);
+            if (!chatPanel.IsVoiceBusy)
+            {
+                OnVoiceFinished();
+            }
         }
 
         private void ShowChatNearOrb()
@@ -1512,11 +2251,36 @@ namespace AgyOrb
 
         private void PositionChatNearOrb()
         {
-            Rect work = SystemParameters.WorkArea;
-            double panelLeft = this.Left - chatPanel.Width + 6;
-            if (panelLeft < work.Left + 6) panelLeft = this.Left + this.Width - 6;
+            double anchorLeft = isDockedHidden ? dockedLeft : this.Left;
+            double anchorTop = isDockedHidden ? dockedTop : this.Top;
+            Rect work = GetWorkAreaForOrb(anchorLeft, anchorTop);
+            double panelLeft;
+            double panelTop;
+
+            if (dockEdge == DockEdge.Left)
+            {
+                panelLeft = anchorLeft + this.Width - 6;
+                panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
+            }
+            else if (dockEdge == DockEdge.Right)
+            {
+                panelLeft = anchorLeft - chatPanel.Width + 6;
+                panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
+            }
+            else if (dockEdge == DockEdge.Top)
+            {
+                panelLeft = anchorLeft + (this.Width / 2) - (chatPanel.Width / 2);
+                panelTop = anchorTop + this.Height - 6;
+            }
+            else
+            {
+                bool onRightHalf = (anchorLeft + this.Width / 2) >= (work.Left + work.Width / 2);
+                panelLeft = onRightHalf ? (anchorLeft - chatPanel.Width + 6) : (anchorLeft + this.Width - 6);
+                panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
+            }
+
+            if (panelLeft < work.Left + 6) panelLeft = work.Left + 6;
             if (panelLeft + chatPanel.Width > work.Right - 6) panelLeft = work.Right - chatPanel.Width - 6;
-            double panelTop = this.Top + (this.Height / 2) - (chatPanel.Height / 2);
             if (panelTop < work.Top + 6) panelTop = work.Top + 6;
             if (panelTop + chatPanel.Height > work.Bottom - 6) panelTop = work.Bottom - chatPanel.Height - 6;
             chatPanel.Left = panelLeft;
@@ -1611,6 +2375,7 @@ namespace AgyOrb
                     }
 
                     string phase = state.ContainsKey("phase") && state["phase"] != null ? state["phase"].ToString() : "idle";
+                    bool wasTaskRunning = IsTaskRunning;
                     currentPhase = phase;
                     if (phase == "thinking" || phase == "running_tool" || phase == "streaming")
                     {
@@ -1623,6 +2388,10 @@ namespace AgyOrb
                         statusDot.Fill = new SolidColorBrush(Color.FromRgb(52, 211, 153));
                         chatPanel.UpdateStatus("在線待機中", Color.FromRgb(52, 211, 153));
                         StopPulse();
+                        if (wasTaskRunning && chatPanel.IsVisible)
+                        {
+                            chatPanel.ResetAutoHideTimer();
+                        }
                     }
 
                     string activeId = state.ContainsKey("activeConversationId") && state["activeConversationId"] != null
