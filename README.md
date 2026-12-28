@@ -24,7 +24,7 @@ A lightweight, **100% standalone**, always-on-top circular floating orb plugin f
 
 ### 1. Clone or download this repository
 ```powershell
-git clone https://github.com/<your-username>/agy-orb.git
+git clone https://github.com/Mason724/agy-orb.git
 cd agy-orb
 ```
 
