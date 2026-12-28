@@ -82,6 +82,16 @@ namespace AgyOrb
         public const uint SWP_NOMOVE = 0x0002;
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
+        public const int WM_HOTKEY = 0x0312;
+        public const int HOTKEY_ID_VOICE = 0x4156;
+        public const uint MOD_ALT = 0x0001;
+        public const uint VK_V = 0x56;
+
+        [DllImport("user32.dll")]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll")]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
         [DllImport("user32.dll")]
         public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -495,7 +505,7 @@ namespace AgyOrb
 
             micBtn = new Button();
             micBtn.Content = "🎤";
-            micBtn.ToolTip = "語音輸入（喚出 Windows 語音輸入 Win+H，支援廣東話／國語／英文）";
+            micBtn.ToolTip = "語音輸入（全局快捷鍵 Alt+V，支援廣東話／國語／英文）";
             micBtn.Width = 32;
             micBtn.Height = 30;
             micBtn.Margin = new Thickness(5, 0, 0, 0);
@@ -754,7 +764,7 @@ namespace AgyOrb
             Keyboard.Focus(inputBox);
         }
 
-        private void StartVoiceInput()
+        public void StartVoiceInput()
         {
             this.Activate();
             FocusInput();
@@ -1269,6 +1279,8 @@ namespace AgyOrb
             mToggle.Click += (s, e) => ToggleChat();
             MenuItem mNew = new MenuItem { Header = "開啟新對話" };
             mNew.Click += (s, e) => { RequestNewSession(); ShowChatNearOrb(); };
+            MenuItem mVoice = new MenuItem { Header = "語音輸入 (Alt+V)" };
+            mVoice.Click += (s, e) => TriggerVoiceFromHotkey();
             MenuItem mAutoHide = new MenuItem { Header = "側邊自動收起", IsCheckable = true, IsChecked = autoHideEdge };
             mAutoHide.Click += (s, e) =>
             {
@@ -1284,6 +1296,7 @@ namespace AgyOrb
             MenuItem mExit = new MenuItem { Header = "退出懸浮球" };
             mExit.Click += (s, e) => Application.Current.Shutdown();
             menu.Items.Add(mToggle);
+            menu.Items.Add(mVoice);
             menu.Items.Add(mNew);
             menu.Items.Add(mAutoHide);
             menu.Items.Add(new Separator());
@@ -1305,6 +1318,18 @@ namespace AgyOrb
                 IntPtr hwnd = new WindowInteropHelper(this).Handle;
                 int exStyle = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
                 NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE, exStyle | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE);
+                HwndSource hs = HwndSource.FromHwnd(hwnd);
+                if (hs != null) hs.AddHook(WndProc);
+                NativeMethods.RegisterHotKey(hwnd, NativeMethods.HOTKEY_ID_VOICE, NativeMethods.MOD_ALT, NativeMethods.VK_V);
+            };
+            this.Closed += (s, e) =>
+            {
+                try
+                {
+                    IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                    if (hwnd != IntPtr.Zero) NativeMethods.UnregisterHotKey(hwnd, NativeMethods.HOTKEY_ID_VOICE);
+                }
+                catch { }
             };
 
             pollTimer = new DispatcherTimer();
@@ -1455,6 +1480,22 @@ namespace AgyOrb
             {
                 ShowChatNearOrb();
             }
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == NativeMethods.WM_HOTKEY && wParam.ToInt32() == NativeMethods.HOTKEY_ID_VOICE)
+            {
+                TriggerVoiceFromHotkey();
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
+
+        private void TriggerVoiceFromHotkey()
+        {
+            ShowChatNearOrb();
+            chatPanel.StartVoiceInput();
         }
 
         private void ShowChatNearOrb()
