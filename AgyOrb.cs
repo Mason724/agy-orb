@@ -629,7 +629,17 @@ namespace AgyOrb
         public void UpdateModelLabel(string modelId)
         {
             if (string.IsNullOrEmpty(modelId)) modelBtn.Content = "預設 ▾";
-            else if (modelId == "flash_lite") modelBtn.Content = "Lite ▾";
+            else if (modelId == "gemini-helium-low") modelBtn.Content = "Helium 低 ▾";
+            else if (modelId == "gemini-helium-medium") modelBtn.Content = "Helium 中 ▾";
+            else if (modelId == "gemini-helium-high") modelBtn.Content = "Helium 高 ▾";
+            else if (modelId == "gemini-hydrogen-low") modelBtn.Content = "Hydrogen 低 ▾";
+            else if (modelId == "gemini-hydrogen-medium") modelBtn.Content = "Hydrogen 中 ▾";
+            else if (modelId == "gemini-hydrogen-high") modelBtn.Content = "Hydrogen 高 ▾";
+            else if (modelId == "gemini-neon-low") modelBtn.Content = "Neon 低 ▾";
+            else if (modelId == "gemini-neon-medium") modelBtn.Content = "Neon 中 ▾";
+            else if (modelId == "gemini-neon-high") modelBtn.Content = "Neon 高 ▾";
+            else if (modelId == "gemini-carbon-medium") modelBtn.Content = "Carbon 中 ▾";
+            else if (modelId == "gemini-carbon-high") modelBtn.Content = "Carbon 高 ▾";
             else if (modelId == "flash") modelBtn.Content = "Flash ▾";
             else if (modelId == "pro") modelBtn.Content = "Pro ▾";
             else modelBtn.Content = modelId + " ▾";
@@ -645,14 +655,34 @@ namespace AgyOrb
 
             string[][] choices = new string[][] {
                 new string[] { "", "預設（跟隨主窗）" },
-                new string[] { "flash_lite", "Flash Lite（極速輕量）" },
-                new string[] { "flash", "Flash（日常均衡）" },
-                new string[] { "pro", "Pro（高階推理）" }
+                new string[] { "-", "---" },
+                new string[] { "gemini-helium-low", "Gemini Helium 低" },
+                new string[] { "gemini-helium-medium", "Gemini Helium 中" },
+                new string[] { "gemini-helium-high", "Gemini Helium 高" },
+                new string[] { "-", "---" },
+                new string[] { "gemini-hydrogen-low", "Gemini Hydrogen 低" },
+                new string[] { "gemini-hydrogen-medium", "Gemini Hydrogen 中" },
+                new string[] { "gemini-hydrogen-high", "Gemini Hydrogen 高" },
+                new string[] { "-", "---" },
+                new string[] { "gemini-neon-low", "Gemini Neon 低" },
+                new string[] { "gemini-neon-medium", "Gemini Neon 中" },
+                new string[] { "gemini-neon-high", "Gemini Neon 高" },
+                new string[] { "-", "---" },
+                new string[] { "gemini-carbon-medium", "Gemini Carbon 中" },
+                new string[] { "gemini-carbon-high", "Gemini Carbon 高" },
+                new string[] { "-", "---" },
+                new string[] { "flash", "Flash（別名）" },
+                new string[] { "pro", "Pro（別名）" }
             };
             string cur = ownerOrb.SelectedModel;
             for (int i = 0; i < choices.Length; i++)
             {
                 string val = choices[i][0];
+                if (val == "-")
+                {
+                    menu.Items.Add(new Separator());
+                    continue;
+                }
                 string lbl = choices[i][1];
                 MenuItem mi = new MenuItem();
                 mi.Header = (cur == val ? "✓ " : "    ") + lbl;
