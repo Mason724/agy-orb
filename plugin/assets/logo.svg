@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A78BFA"/>
+      <stop offset="50%" stop-color="#F472B6"/>
+      <stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+    <radialGradient id="core" cx="38%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#C4B5FD"/>
+      <stop offset="45%" stop-color="#5B21B6"/>
+      <stop offset="100%" stop-color="#120F22"/>
+    </radialGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#120F22"/>
+  <circle cx="64" cy="64" r="42" fill="none" stroke="url(#ring)" stroke-width="6" filter="url(#glow)"/>
+  <circle cx="64" cy="64" r="35" fill="url(#core)"/>
+  <path d="M64 42 L68.5 57.5 L84 62 L68.5 66.5 L64 82 L59.5 66.5 L44 62 L59.5 57.5 Z" fill="#FDE68A" opacity="0.95"/>
+  <circle cx="91" cy="91" r="9" fill="#34D399" stroke="#120F22" stroke-width="4"/>
+</svg>

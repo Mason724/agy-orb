@@ -1,6 +1,16 @@
-# Agy Orb
+<p align="center">
+  <img src="plugin/assets/logo.svg" width="88" alt="Agy Orb Logo" />
+</p>
 
-A lightweight, **100% standalone**, always-on-top circular floating orb plugin for **Google Antigravity** on Windows.
+<h1 align="center">Agy Orb</h1>
+
+<p align="center">
+  A lightweight, <strong>100% standalone</strong>, always-on-top circular floating orb plugin for <strong>Google Antigravity</strong> on Windows.
+</p>
+
+<p align="center">
+  <img src="docs/preview.jpg" width="860" alt="Agy Orb Preview" />
+</p>
 
 - **Zero third-party dependencies**: Native C# WPF executable (`AgyOrb.exe`, ~42 KB) + minimal Node.js ESM sidecar.
 - **Official local APIs only**: Connects directly to Antigravity's `ConversationService` (`ListConversations` / `CreateConversation`), reads `transcript.jsonl`, and sends messages via `agentapi send-message --as-user`.
