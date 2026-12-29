@@ -2,7 +2,7 @@
   <img src="plugin/assets/logo.svg" width="88" alt="Agy Orb Logo" />
 </p>
 
-<h1 align="center">Agy Orb <small>v1.4.0</small></h1>
+<h1 align="center">Agy Orb <small>v1.5.0</small></h1>
 
 <p align="center">
   专为 Windows 版 <strong>Google Antigravity</strong> 打造的轻量级、<strong>100% 独立</strong>置顶圆形悬浮球插件。<br />
@@ -29,6 +29,7 @@
   - 两个热键均可在**悬浮球右键菜单**独立勾选启用／停用，停用后立即调用 `UnregisterHotKey` 释放按键给游戏或其他软件，设置自动保存至 `orb-config.json`。
 - **零延迟 `SendInput` 直接输入**：默认优先使用 Win32 `SendInput(KEYEVENTF_UNICODE)` 批量一次送出文字（超过 200 字自动每 100 字分批），**完全绕过剪贴簿**——零等待秒出字、不怕其他软件锁剪贴簿、也不覆盖你复制的内容（仅在 `SendInput` 失败时才退回单次剪贴簿粘贴）。
 - **离线简繁转换开关**：内置 Win32 `LCMapStringEx` 零依赖简繁转换（保留粤语常用字与标点），支持在**右键菜单**和**对话窗 `繁`/`簡` 按钮**一键切换并持久化（默认繁体中文，可在 `orb-config.json` 或界面切换为简体中文）。
+- **一键全自动更新（免 `git`）**：右键 **`检查更新`** 或在设置底部点击即可检测 GitHub 最新版本；发现更新后一键下载源码、校验完整性、自动备份 `.bak`、本地重新编译并重启，失败自动回滚。
 - **三语界面切换（繁 / 简 / EN）**：右键菜单 **`語言 / Language`** 与设置窗口均可一键切换 **繁體中文 / 简体中文 / English** 并即时生效，设置保存至 `orb-config.json`（公开版默认简体中文）。
 - **可视化参数设置窗口（15 项可调）**：右键 **`⚙ 参数设置…`** 打开深紫玻璃风设置窗，自定义靠边半露偏移、磁吸距离、解除距离、缩回延迟、空闲飞边秒数、防弹冷却、停留弹出延迟、面板自动隐藏秒数、面板宽高、热键开关、简繁输出、胶囊保留时长与显示语言，**免重启即时生效**。
 - **磁吸发光提示条 + 防误触保护**：拖动靠近左／右／上边缘时淡入紫粉金渐变发光细条并提亮外环；放手平滑弹滑缩成半露（默认 `52 px`），自带 `650 ms` 防反弹冷却与 `200 ms` 悬停防刷过延迟。
@@ -131,6 +132,7 @@ if (Test-Path ".\avatar.jpg") { Copy-Item ".\avatar.jpg" -Destination $orbDst -F
   - Toggle `F9` and `F10` independently from the **right-click menu** — disabling immediately calls `UnregisterHotKey` to free the key for games/other apps, persisted in `orb-config.json`.
 - **Zero-wait `SendInput` direct typing**: Uses Win32 `SendInput(KEYEVENTF_UNICODE)` in a single batch (or 100-char batches for >200 chars), **bypassing the clipboard completely** — instant output, immune to clipboard lockers, and never overwrites your clipboard (falls back to a single Win32 clipboard paste only if `SendInput` returns `0`).
 - **Offline Simplified / Traditional Chinese switch**: Built-in Win32 `LCMapStringEx` conversion (preserves Cantonese characters & punctuation), toggleable from the **right-click menu** or the **`繁`/`簡` button** in the chat panel (persisted in `orb-config.json`).
+- **One-click self-update (no `git` needed)**: Click **`Check for Updates`** in the right-click menu or Settings to check GitHub; if a newer version exists, automatically downloads source, verifies integrity, backs up `.bak`, rebuilds locally, and relaunches — rolling back automatically on failure.
 - **Tri-lingual UI (繁 / 简 / EN)**: Switch instantly between **繁體中文**, **简体中文**, and **English** from either the right-click **`語言 / Language`** submenu or the Settings window (saved in `orb-config.json`; public repo defaults to `zh-Hans`).
 - **Visual Settings Window (15 live-tunable parameters)**: Open **`⚙ Settings…`** from the right-click menu to customize edge peek offset, snap/undock thresholds, hide delay, idle auto-dock seconds, post-tuck cooldown, hover dwell delay, panel auto-hide seconds, panel size, hotkey toggles, voice SC/TC output, pill duration, and UI language — **all applied live without restart**.
 - **Magnetic edge-snap glow bar & anti-bounce protection**: Shows a smooth gradient glow bar (`EdgeSnapHintWindow`) and boosts the orb ring when dragging into a snap zone; eases into half-orb peek (`52 px`) with a `650 ms` post-tuck cooldown and `200 ms` hover dwell filter.

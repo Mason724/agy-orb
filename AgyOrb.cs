@@ -188,11 +188,12 @@ namespace AgyOrb
         public static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
 
         public static string CurrentLanguage = "zh-Hans";
-        public const string AppVersion = "1.4.0";
+        public const string AppVersion = "1.5.0";
         public const string BuildDate = "2026-12-29";
-        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 7, 45, 0, DateTimeKind.Utc);
+        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 7, 46, 0, DateTimeKind.Utc);
         public const string RepoUrl = "https://github.com/Mason724/agy-orb";
         public const string RepoApiUrl = "https://api.github.com/repos/Mason724/agy-orb/commits/main";
+        public const string RepoRawCsUrl = "https://raw.githubusercontent.com/Mason724/agy-orb/main/AgyOrb.cs";
 
         public static string Tr(string zhHant, string zhHans, string en)
         {
@@ -3856,14 +3857,14 @@ namespace AgyOrb
                         if (hasUpdate)
                         {
                             string body = NativeMethods.Tr(
-                                "發現較新版本！\n\n目前版本：v" + NativeMethods.AppVersion + " (" + NativeMethods.BuildDate + ")\n最新提交：" + shortSha + " (" + dateStr + ")\n說明：" + msgFirstLine + "\n\n是否立即開啟 GitHub 下載更新？",
-                                "发现较新版本！\n\n当前版本：v" + NativeMethods.AppVersion + " (" + NativeMethods.BuildDate + ")\n最新提交：" + shortSha + " (" + dateStr + ")\n说明：" + msgFirstLine + "\n\n是否立即打开 GitHub 下载更新？",
-                                "A newer version is available!\n\nCurrent: v" + NativeMethods.AppVersion + " (" + NativeMethods.BuildDate + ")\nLatest commit: " + shortSha + " (" + dateStr + ")\nMessage: " + msgFirstLine + "\n\nOpen GitHub to download?"
+                                "發現新版本（" + shortSha + " / " + dateStr + "）！\n說明：" + msgFirstLine + "\n\n是否立即一鍵自動更新並重啟？\n（會自動備份舊版，若編譯失敗自動還原）",
+                                "发现新版本（" + shortSha + " / " + dateStr + "）！\n说明：" + msgFirstLine + "\n\n是否立即一键自动更新并重启？\n（会自动备份旧版，若编译失败自动还原）",
+                                "New version found (" + shortSha + " / " + dateStr + ")!\nMessage: " + msgFirstLine + "\n\nUpdate and restart automatically now?\n(Creates a backup and rolls back on build failure)"
                             );
                             MessageBoxResult res = MessageBox.Show(body, NativeMethods.Tr("檢查更新", "检查更新", "Check for Updates"), MessageBoxButton.YesNo, MessageBoxImage.Information);
                             if (res == MessageBoxResult.Yes)
                             {
-                                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(NativeMethods.RepoUrl) { UseShellExecute = true }); } catch { }
+                                StartOneClickAutoUpdate();
                             }
                         }
                         else
@@ -3892,6 +3893,97 @@ namespace AgyOrb
                     }));
                 }
             });
+        }
+
+        private void StartOneClickAutoUpdate()
+        {
+            try
+            {
+                string currentDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+                string currentExe = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+                int currentPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+                string scriptPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "orb_auto_update_" + currentPid + ".ps1");
+
+                StringBuilder ps = new StringBuilder();
+                ps.AppendLine("$ErrorActionPreference = 'Stop'");
+                ps.AppendLine("[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12");
+                ps.AppendLine("$dir = '" + currentDir.Replace("'", "''") + "'");
+                ps.AppendLine("$exePath = '" + currentExe.Replace("'", "''") + "'");
+                ps.AppendLine("$oldPid = " + currentPid);
+                ps.AppendLine("$rawUrl = '" + NativeMethods.RepoRawCsUrl + "'");
+                ps.AppendLine("$repoUrl = '" + NativeMethods.RepoUrl + "'");
+                ps.AppendLine("$tmpCs = Join-Path $env:TEMP ('orb_new_' + $oldPid + '.cs')");
+                ps.AppendLine("$buildCmd = Join-Path $dir 'build.cmd'");
+                ps.AppendLine("Write-Host '[Orb Updater] Downloading latest source from GitHub...' -ForegroundColor Cyan");
+                ps.AppendLine("try {");
+                ps.AppendLine("    Invoke-WebRequest -Uri $rawUrl -OutFile $tmpCs -UseBasicParsing -TimeoutSec 20 -Headers @{ 'User-Agent' = 'AgyOrb-Updater' }");
+                ps.AppendLine("    $fi = Get-Item $tmpCs");
+                ps.AppendLine("    $content = [IO.File]::ReadAllText($tmpCs, [Text.Encoding]::UTF8)");
+                ps.AppendLine("    if ($fi.Length -le 10000 -or $content -notmatch 'class Program' -or $content -notmatch 'Main\\s*\\(') {");
+                ps.AppendLine("        throw 'Downloaded file failed integrity check.'");
+                ps.AppendLine("    }");
+                ps.AppendLine("} catch {");
+                ps.AppendLine("    Write-Host ('[Orb Updater] Download failed: ' + $_) -ForegroundColor Red");
+                ps.AppendLine("    if (Test-Path $tmpCs) { Remove-Item $tmpCs -Force -ErrorAction SilentlyContinue }");
+                ps.AppendLine("    Start-Sleep -Seconds 3");
+                ps.AppendLine("    Start-Process -FilePath $exePath -WorkingDirectory $dir");
+                ps.AppendLine("    exit 1");
+                ps.AppendLine("}");
+                ps.AppendLine("$agyCs = Join-Path $dir 'AgyOrb.cs'");
+                ps.AppendLine("$customCs = Join-Path $dir 'CustomOrb.cs'");
+                ps.AppendLine("if (-not (Test-Path $agyCs) -and (Test-Path $customCs)) {");
+                ps.AppendLine("    Write-Host '[Orb Updater] Custom local source detected. Opening GitHub instead of overwriting.' -ForegroundColor Yellow");
+                ps.AppendLine("    Start-Process $repoUrl");
+                ps.AppendLine("    if (Test-Path $tmpCs) { Remove-Item $tmpCs -Force -ErrorAction SilentlyContinue }");
+                ps.AppendLine("    Start-Sleep -Seconds 2");
+                ps.AppendLine("    Start-Process -FilePath $exePath -WorkingDirectory $dir");
+                ps.AppendLine("    exit 0");
+                ps.AppendLine("}");
+                ps.AppendLine("Write-Host '[Orb Updater] Waiting for old instance to exit...' -ForegroundColor Gray");
+                ps.AppendLine("for ($i = 0; $i -lt 40; $i++) {");
+                ps.AppendLine("    $p = Get-Process -Id $oldPid -ErrorAction SilentlyContinue");
+                ps.AppendLine("    if (-not $p) { break }");
+                ps.AppendLine("    Start-Sleep -Milliseconds 250");
+                ps.AppendLine("}");
+                ps.AppendLine("$bakCs = $agyCs + '.bak'");
+                ps.AppendLine("try {");
+                ps.AppendLine("    if (Test-Path $agyCs) { Copy-Item $agyCs $bakCs -Force }");
+                ps.AppendLine("    Copy-Item $tmpCs $agyCs -Force");
+                ps.AppendLine("    Write-Host '[Orb Updater] Rebuilding AgyOrb.exe...' -ForegroundColor Cyan");
+                ps.AppendLine("    $res = cmd /c \"`\"$buildCmd`\"\"");
+                ps.AppendLine("    $code = $LASTEXITCODE");
+                ps.AppendLine("    Write-Host ($res -join \"`n\")");
+                ps.AppendLine("    if ($code -ne 0 -or -not (Test-Path $exePath)) { throw ('Build failed with exit code ' + $code) }");
+                ps.AppendLine("    Write-Host '[Orb Updater] Update succeeded! Relaunching...' -ForegroundColor Green");
+                ps.AppendLine("    Start-Sleep -Seconds 1");
+                ps.AppendLine("    Start-Process -FilePath $exePath -WorkingDirectory $dir");
+                ps.AppendLine("} catch {");
+                ps.AppendLine("    Write-Host ('[Orb Updater] Error: ' + $_ + ' - rolling back!') -ForegroundColor Red");
+                ps.AppendLine("    if (Test-Path $bakCs) { Copy-Item $bakCs $agyCs -Force; cmd /c \"`\"$buildCmd`\"\" | Out-Null }");
+                ps.AppendLine("    Start-Sleep -Seconds 3");
+                ps.AppendLine("    if (Test-Path $exePath) { Start-Process -FilePath $exePath -WorkingDirectory $dir }");
+                ps.AppendLine("} finally {");
+                ps.AppendLine("    if (Test-Path $tmpCs) { Remove-Item $tmpCs -Force -ErrorAction SilentlyContinue }");
+                ps.AppendLine("    Remove-Item $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue");
+                ps.AppendLine("}");
+
+                File.WriteAllText(scriptPath, ps.ToString(), new UTF8Encoding(true));
+
+                System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo();
+                psi.FileName = "powershell.exe";
+                psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\"";
+                psi.UseShellExecute = true;
+                psi.WindowStyle = System.Diagnostics.ProcessWindowStyle.Normal;
+                System.Diagnostics.Process.Start(psi);
+
+                NativeMethods.LogOrb("[Update] launched one-click updater: " + scriptPath);
+                Application.Current.Dispatcher.Invoke(new Action(() => Application.Current.Shutdown()));
+            }
+            catch (Exception ex)
+            {
+                NativeMethods.LogOrb("[Update] failed to launch updater: " + ex.Message);
+                MessageBox.Show(ex.Message, NativeMethods.Tr("更新失敗", "更新失败", "Update Failed"), MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
 
         private void OpenSettingsWindow()
