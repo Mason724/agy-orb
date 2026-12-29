@@ -16,10 +16,93 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Shell;
 using System.Windows.Threading;
 
 namespace AgyOrb
 {
+    public enum DockEdge
+    {
+        None,
+        Left,
+        Right,
+        Top
+    }
+
+    static class DockController
+    {
+        public static DockEdge ComputeNearestSnapEdge(Rect orbRect, Rect work, double snapThreshold)
+        {
+            double distLeft = orbRect.Left - work.Left;
+            double distRight = work.Right - orbRect.Right;
+            double distTop = orbRect.Top - work.Top;
+            DockEdge best = DockEdge.None;
+            double minDist = double.MaxValue;
+            if (distLeft <= snapThreshold && distLeft < minDist) { minDist = distLeft; best = DockEdge.Left; }
+            if (distRight <= snapThreshold && distRight < minDist) { minDist = distRight; best = DockEdge.Right; }
+            if (distTop <= snapThreshold && distTop < minDist) { minDist = distTop; best = DockEdge.Top; }
+            return best;
+        }
+
+        public static bool IsOutsideUndock(Rect orbRect, Rect work, double undockThreshold)
+        {
+            double distLeft = orbRect.Left - work.Left;
+            double distRight = work.Right - orbRect.Right;
+            double distTop = orbRect.Top - work.Top;
+            return distLeft > undockThreshold && distRight > undockThreshold && distTop > undockThreshold;
+        }
+
+        public static Point ClampOrbToWork(double left, double top, double w, double h, Rect work, double margin)
+        {
+            double cl = Math.Max(work.Left + margin, Math.Min(work.Right - w - margin, left));
+            double ct = Math.Max(work.Top + margin, Math.Min(work.Bottom - h - margin, top));
+            return new Point(cl, ct);
+        }
+
+        public static Point ComputeTuckedPosition(DockEdge edge, double openLeft, double openTop, double w, double h, Rect work, double peekOffset)
+        {
+            if (edge == DockEdge.Right) return new Point(work.Right - peekOffset, openTop);
+            if (edge == DockEdge.Left) return new Point(work.Left - w + peekOffset, openTop);
+            if (edge == DockEdge.Top) return new Point(openLeft, work.Top - h + peekOffset);
+            return new Point(openLeft, openTop);
+        }
+
+        public static Point ComputePanelPosition(DockEdge edge, double anchorLeft, double anchorTop, double orbW, double orbH, double panelW, double panelH, Rect work, bool flushEdge, bool clearHalfOrb, double peekOffset, out bool orbOnRight)
+        {
+            double panelLeft;
+            double panelTop;
+            if (edge == DockEdge.Left)
+            {
+                orbOnRight = false;
+                panelLeft = flushEdge ? (work.Left + 2) : (clearHalfOrb ? (work.Left + peekOffset + 4) : (anchorLeft + orbW - 6));
+                panelTop = anchorTop + (orbH / 2.0) - (panelH / 2.0);
+            }
+            else if (edge == DockEdge.Right)
+            {
+                orbOnRight = true;
+                panelLeft = flushEdge ? (work.Right - panelW - 2) : (clearHalfOrb ? (work.Right - peekOffset - panelW - 4) : (anchorLeft - panelW + 6));
+                panelTop = anchorTop + (orbH / 2.0) - (panelH / 2.0);
+            }
+            else if (edge == DockEdge.Top)
+            {
+                orbOnRight = (anchorLeft + orbW / 2.0) >= (work.Left + work.Width / 2.0);
+                panelLeft = anchorLeft + (orbW / 2.0) - (panelW / 2.0);
+                panelTop = flushEdge ? (work.Top + 2) : (clearHalfOrb ? (work.Top + peekOffset + 4) : (anchorTop + orbH - 6));
+            }
+            else
+            {
+                orbOnRight = (anchorLeft + orbW / 2.0) >= (work.Left + work.Width / 2.0);
+                panelLeft = orbOnRight ? (anchorLeft - panelW + 6) : (anchorLeft + orbW - 6);
+                panelTop = anchorTop + (orbH / 2.0) - (panelH / 2.0);
+            }
+
+            if (panelLeft < work.Left + 6) panelLeft = work.Left + 6;
+            if (panelLeft + panelW > work.Right - 6) panelLeft = work.Right - panelW - 6;
+            if (panelTop < work.Top + 6) panelTop = work.Top + 6;
+            if (panelTop + panelH > work.Bottom - 6) panelTop = work.Bottom - panelH - 6;
+            return new Point(panelLeft, panelTop);
+        }
+    }
     public class RuntimeInfo
     {
         public int port = 0;
@@ -95,23 +178,25 @@ namespace AgyOrb
         public const int GWL_EXSTYLE = -20;
         public const int WS_THICKFRAME = 0x00040000;
         public const int WM_NCCALCSIZE = 0x0083;
+        public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        public const int DWMWCP_ROUND = 2;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const int WS_EX_NOACTIVATE = 0x08000000;
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
-        public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
-        public const uint SWP_NOCOPYBITS = 0x0100;
         public const int WM_HOTKEY = 0x0312;
         public const int HOTKEY_ID_VOICE = 0x4156;
         public const int HOTKEY_ID_SUMMON_VOICE = 0x4157;
         public const uint MOD_NONE = 0x0000;
-        public const uint MOD_ALT = 0x0001;
         public const uint VK_V = 0x56;
         public const uint VK_F9 = 0x78;
         public const uint VK_F10 = 0x79;
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -142,12 +227,6 @@ namespace AgyOrb
 
         public const int WM_NCLBUTTONDOWN = 0x00A1;
         public const int WM_EXITSIZEMOVE = 0x0232;
-        public const int HTLEFT = 10;
-        public const int HTRIGHT = 11;
-        public const int HTTOP = 12;
-        public const int HTTOPLEFT = 13;
-        public const int HTTOPRIGHT = 14;
-        public const int HTBOTTOM = 15;
         public const int HTBOTTOMLEFT = 16;
         public const int HTBOTTOMRIGHT = 17;
 
@@ -158,7 +237,6 @@ namespace AgyOrb
         public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
 
         public const uint CFS_POINT = 0x0002;
-        public const uint CFS_CANDIDATEPOS = 0x0040;
         public const uint CFS_EXCLUDE = 0x0080;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -191,9 +269,9 @@ namespace AgyOrb
         public static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
 
         public static string CurrentLanguage = "zh-Hans";
-        public const string AppVersion = "1.5.1";
+        public const string AppVersion = "2.0.0";
         public const string BuildDate = "2026-12-29";
-        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 7, 50, 0, DateTimeKind.Utc);
+        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 7, 56, 0, DateTimeKind.Utc);
         public const string RepoUrl = "https://github.com/Mason724/agy-orb";
         public const string RepoApiUrl = "https://api.github.com/repos/Mason724/agy-orb/commits/main";
         public const string RepoRawCsUrl = "https://raw.githubusercontent.com/Mason724/agy-orb/main/AgyOrb.cs";
@@ -804,22 +882,30 @@ namespace AgyOrb
             this.MaxWidth = 960;
             this.MaxHeight = 1080;
             this.WindowStyle = WindowStyle.None;
-            this.AllowsTransparency = true;
-            this.Background = Brushes.Transparent;
+            this.AllowsTransparency = false;
+            this.Background = new SolidColorBrush(Color.FromRgb(18, 15, 34));
             this.Topmost = true;
             this.ShowInTaskbar = false;
-            this.ResizeMode = ResizeMode.NoResize;
+            this.ResizeMode = ResizeMode.CanResize;
+
+            WindowChrome chrome = new WindowChrome();
+            chrome.CaptionHeight = 0;
+            chrome.ResizeBorderThickness = new Thickness(6);
+            chrome.GlassFrameThickness = new Thickness(0);
+            chrome.CornerRadius = new CornerRadius(14);
+            chrome.UseAeroCaptionButtons = false;
+            WindowChrome.SetWindowChrome(this, chrome);
 
             Border outer = new Border();
             this.outerCard = outer;
-            outer.Margin = new Thickness(14);
-            outer.CornerRadius = new CornerRadius(22);
+            outer.Margin = new Thickness(0);
+            outer.CornerRadius = new CornerRadius(0);
             outer.RenderTransformOrigin = new Point(0.5, 0.5);
-            panelScale = new ScaleTransform(0.92, 0.92);
+            panelScale = new ScaleTransform(0.96, 0.96);
             outer.RenderTransform = panelScale;
-            outer.Opacity = 0;
-            outer.Background = new SolidColorBrush(Color.FromArgb(242, 18, 15, 34));
-            outer.BorderThickness = new Thickness(1.6);
+            outer.Opacity = 1.0;
+            outer.Background = new SolidColorBrush(Color.FromRgb(18, 15, 34));
+            outer.BorderThickness = new Thickness(1.2);
             outer.BorderBrush = new LinearGradientBrush(
                 new GradientStopCollection
                 {
@@ -828,13 +914,6 @@ namespace AgyOrb
                     new GradientStop(Color.FromArgb(190, 251, 191, 36), 1.0)
                 },
                 new Point(0, 0), new Point(1, 1));
-            outer.Effect = new DropShadowEffect
-            {
-                Color = Color.FromRgb(110, 70, 200),
-                BlurRadius = 22,
-                ShadowDepth = 4,
-                Opacity = 0.52
-            };
 
             Grid root = new Grid();
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(58) });
@@ -1202,8 +1281,12 @@ namespace AgyOrb
             this.SourceInitialized += (s, e) =>
             {
                 IntPtr chatHwnd = new WindowInteropHelper(this).Handle;
-                int style = NativeMethods.GetWindowLong(chatHwnd, NativeMethods.GWL_STYLE);
-                NativeMethods.SetWindowLong(chatHwnd, NativeMethods.GWL_STYLE, style | NativeMethods.WS_THICKFRAME);
+                try
+                {
+                    int roundPref = NativeMethods.DWMWCP_ROUND;
+                    NativeMethods.DwmSetWindowAttribute(chatHwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref roundPref, Marshal.SizeOf(typeof(int)));
+                }
+                catch { }
                 HwndSource hs = HwndSource.FromHwnd(chatHwnd);
                 if (hs != null) hs.AddHook(ChatWndProc);
             };
@@ -1498,15 +1581,6 @@ namespace AgyOrb
             return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp";
         }
 
-        private static bool HasAnySupportedImage(string[] paths)
-        {
-            foreach (string p in paths)
-            {
-                if (IsSupportedImageFile(p)) return true;
-            }
-            return false;
-        }
-
         private static string GetMimeTypeForPath(string path)
         {
             string ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
@@ -1703,11 +1777,6 @@ namespace AgyOrb
 
         private IntPtr ChatWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (msg == NativeMethods.WM_NCCALCSIZE && wParam != IntPtr.Zero)
-            {
-                handled = true;
-                return IntPtr.Zero;
-            }
             if (msg == NativeMethods.WM_EXITSIZEMOVE)
             {
                 ownerOrb.SavePanelSize(this.Width, this.Height);
@@ -2837,14 +2906,6 @@ namespace AgyOrb
             };
             this.BeginAnimation(UIElement.OpacityProperty, fadeOut);
         }
-
-        private enum DockEdge
-        {
-            None,
-            Left,
-            Right,
-            Top
-        }
     }
 
     public class SettingsWindow : Window
@@ -3241,7 +3302,6 @@ namespace AgyOrb
 
         private bool isDragging = false;
         private bool movedDuringDrag = false;
-        private Point dragStartScreen;
         private double startLeft;
         private double startTop;
         private bool isPolling = false;
@@ -3266,13 +3326,6 @@ namespace AgyOrb
         private MenuItem menuEnableF10;
         private double savedPanelWidth = 0;
         private double savedPanelHeight = 0;
-        private enum DockEdge
-        {
-            None,
-            Left,
-            Right,
-            Top
-        }
 
         private double dockSnapThreshold = 56.0;
         private double undockThreshold = 72.0;
@@ -3304,8 +3357,8 @@ namespace AgyOrb
         private const double EdgeOpenMargin = 4.0;
 
         private bool isDockedHidden = false;
-        private bool orbHiddenForPanel = false;
         private bool isMouseOverOrb = false;
+        private NativeMethods.POINT orbDragStartCursor;
         private IntPtr lastExternalForegroundHwnd = IntPtr.Zero;
         private DockEdge dockEdge = DockEdge.None;
         private double dockedLeft = -1;
@@ -3766,7 +3819,16 @@ namespace AgyOrb
                     uiLanguage = uiLanguage,
                     panelFlushWhenOrbHidden = panelFlushWhenOrbHidden
                 };
-                File.WriteAllText(configPath, js.Serialize(cfg), Encoding.UTF8);
+                string tmpPath = configPath + ".tmp";
+                File.WriteAllText(tmpPath, js.Serialize(cfg), Encoding.UTF8);
+                if (File.Exists(configPath))
+                {
+                    File.Replace(tmpPath, configPath, null);
+                }
+                else
+                {
+                    File.Move(tmpPath, configPath);
+                }
             }
             catch { }
         }
@@ -4112,24 +4174,11 @@ namespace AgyOrb
         {
             if (dockEdge == DockEdge.None || (!forceEvenIfChatOpen && (!autoHideEdge || chatPanel.IsVisible)) || isDragging || chatPanel.IsVoiceBusy) return;
             Rect work = GetWorkAreaForOrb(dockedLeft, dockedTop);
-            double targetLeft = dockedLeft;
-            double targetTop = dockedTop;
-            if (dockEdge == DockEdge.Right)
-            {
-                targetLeft = work.Right - edgePeekOffset;
-            }
-            else if (dockEdge == DockEdge.Left)
-            {
-                targetLeft = work.Left - this.Width + edgePeekOffset;
-            }
-            else if (dockEdge == DockEdge.Top)
-            {
-                targetTop = work.Top - this.Height + edgePeekOffset;
-            }
+            Point target = DockController.ComputeTuckedPosition(dockEdge, dockedLeft, dockedTop, this.Width, this.Height, work, edgePeekOffset);
             isDockedHidden = true;
             tuckCooldownUntilUtc = DateTime.UtcNow.AddMilliseconds(tuckCooldownMs);
             peekDelayTimer.Stop();
-            AnimateEdge(targetLeft, targetTop, 0.90, 220);
+            AnimateEdge(target.X, target.Y, 0.90, 220);
         }
 
         private void PeekOutOrb()
@@ -4200,7 +4249,7 @@ namespace AgyOrb
             this.Opacity = 1.0;
             isDragging = true;
             movedDuringDrag = false;
-            dragStartScreen = PointToScreen(e.GetPosition(this));
+            NativeMethods.GetCursorPos(out orbDragStartCursor);
             startLeft = this.Left;
             startTop = this.Top;
             ((UIElement)sender).CaptureMouse();
@@ -4222,11 +4271,12 @@ namespace AgyOrb
         private void Orb_MouseMove(object sender, MouseEventArgs e)
         {
             if (!isDragging) return;
-            Point curScreen = PointToScreen(e.GetPosition(this));
+            NativeMethods.POINT cur;
+            if (!NativeMethods.GetCursorPos(out cur)) return;
             double dpiX, dpiY;
             GetDpiScale(out dpiX, out dpiY);
-            double dx = (curScreen.X - dragStartScreen.X) / dpiX;
-            double dy = (curScreen.Y - dragStartScreen.Y) / dpiY;
+            double dx = (cur.X - orbDragStartCursor.X) / dpiX;
+            double dy = (cur.Y - orbDragStartCursor.Y) / dpiY;
             if (Math.Abs(dx) > 4 || Math.Abs(dy) > 4) movedDuringDrag = true;
             if (movedDuringDrag)
             {
@@ -4244,41 +4294,18 @@ namespace AgyOrb
                 this.Left = nextLeft;
                 this.Top = nextTop;
 
+                Rect orbRect = new Rect(this.Left, this.Top, this.Width, this.Height);
                 Rect work = GetWorkAreaForOrb(this.Left, this.Top);
-                double distLeft = this.Left - work.Left;
-                double distRight = work.Right - (this.Left + this.Width);
-                double distTop = this.Top - work.Top;
-                if (distLeft > undockThreshold && distRight > undockThreshold && distTop > undockThreshold)
+                if (DockController.IsOutsideUndock(orbRect, work, undockThreshold))
                 {
                     dockEdge = DockEdge.None;
                     isDockedHidden = false;
                 }
 
-                // Live magnetic snap hint bar
-                double minSnap = double.MaxValue;
-                bool hintTop = false;
-                bool hintRight = false;
-                if (distLeft <= dockSnapThreshold && distLeft < minSnap)
+                DockEdge snapHintEdge = DockController.ComputeNearestSnapEdge(orbRect, work, dockSnapThreshold);
+                if (snapHintEdge != DockEdge.None)
                 {
-                    minSnap = distLeft;
-                    hintTop = false;
-                    hintRight = false;
-                }
-                if (distRight <= dockSnapThreshold && distRight < minSnap)
-                {
-                    minSnap = distRight;
-                    hintTop = false;
-                    hintRight = true;
-                }
-                if (distTop <= dockSnapThreshold && distTop < minSnap)
-                {
-                    minSnap = distTop;
-                    hintTop = true;
-                    hintRight = false;
-                }
-                if (minSnap < double.MaxValue)
-                {
-                    snapHint.ShowHint(hintTop, hintRight, new Rect(this.Left, this.Top, this.Width, this.Height), work);
+                    snapHint.ShowHint(snapHintEdge == DockEdge.Top, snapHintEdge == DockEdge.Right, orbRect, work);
                     SetRingMagneticBoost(true);
                 }
                 else
@@ -4363,7 +4390,6 @@ namespace AgyOrb
                     dockedLeft = this.Left;
                     dockedTop = this.Top;
                     SavePosition();
-                    SetOrbHiddenForPanel(false);
                     if (chatPanel.IsVisible) PositionChatNearOrb(false);
                     ScheduleEdgeHideOrAutoDock();
                 }
@@ -4499,27 +4525,14 @@ namespace AgyOrb
             chatPanel.StartVoiceInput(false);
         }
 
-        private void SetOrbHiddenForPanel(bool hide)
-        {
-            // Never fully hide the orb: keep it visible/half-peeking at all times
-            orbHiddenForPanel = false;
-            this.IsHitTestVisible = true;
-            if (!isDockedHidden)
-            {
-                this.Opacity = 1.0;
-            }
-        }
-
         private void OnChatPanelHidden()
         {
-            SetOrbHiddenForPanel(false);
             if (dockEdge != DockEdge.None)
             {
                 Rect work = GetWorkAreaForOrb(dockedLeft, dockedTop);
-                if (dockedTop < work.Top + EdgeOpenMargin) dockedTop = work.Top + EdgeOpenMargin;
-                if (dockedTop + this.Height > work.Bottom - EdgeOpenMargin) dockedTop = work.Bottom - this.Height - EdgeOpenMargin;
-                if (dockedLeft < work.Left + EdgeOpenMargin) dockedLeft = work.Left + EdgeOpenMargin;
-                if (dockedLeft + this.Width > work.Right - EdgeOpenMargin) dockedLeft = work.Right - this.Width - EdgeOpenMargin;
+                Point clamped = DockController.ClampOrbToWork(dockedLeft, dockedTop, this.Width, this.Height, work, EdgeOpenMargin);
+                dockedLeft = clamped.X;
+                dockedTop = clamped.Y;
                 if (autoHideEdge && !isMouseOverOrb && !isDragging && !chatPanel.IsVoiceBusy)
                 {
                     TuckToEdge();
@@ -4557,7 +4570,6 @@ namespace AgyOrb
         {
             hideTimer.Stop();
             autoDockIdleTimer.Stop();
-            SetOrbHiddenForPanel(false);
             if (isDockedHidden) PeekOutOrb();
             PositionChatNearOrb(false);
             chatPanel.Show();
@@ -4570,7 +4582,7 @@ namespace AgyOrb
 
         private void PositionChatNearOrb()
         {
-            PositionChatNearOrb(orbHiddenForPanel);
+            PositionChatNearOrb(false);
         }
 
         private void PositionChatNearOrb(bool flushWhenDocked)
@@ -4578,43 +4590,12 @@ namespace AgyOrb
             double anchorLeft = isDockedHidden ? dockedLeft : this.Left;
             double anchorTop = isDockedHidden ? dockedTop : this.Top;
             Rect work = GetWorkAreaForOrb(anchorLeft, anchorTop);
-            double panelLeft;
-            double panelTop;
-
-            bool orbOnRight = (dockEdge == DockEdge.Right);
             bool flushEdge = panelFlushWhenOrbHidden && (flushWhenDocked || isDockedHidden);
             bool clearHalfOrb = !panelFlushWhenOrbHidden && (flushWhenDocked || isDockedHidden);
-            if (dockEdge == DockEdge.Left)
-            {
-                orbOnRight = false;
-                panelLeft = flushEdge ? (work.Left + 2) : (clearHalfOrb ? (work.Left + edgePeekOffset + 4) : (anchorLeft + this.Width - 6));
-                panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
-            }
-            else if (dockEdge == DockEdge.Right)
-            {
-                orbOnRight = true;
-                panelLeft = flushEdge ? (work.Right - chatPanel.Width - 2) : (clearHalfOrb ? (work.Right - edgePeekOffset - chatPanel.Width - 4) : (anchorLeft - chatPanel.Width + 6));
-                panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
-            }
-            else if (dockEdge == DockEdge.Top)
-            {
-                orbOnRight = (anchorLeft + this.Width / 2) >= (work.Left + work.Width / 2);
-                panelLeft = anchorLeft + (this.Width / 2) - (chatPanel.Width / 2);
-                panelTop = flushEdge ? (work.Top + 2) : (clearHalfOrb ? (work.Top + edgePeekOffset + 4) : (anchorTop + this.Height - 6));
-            }
-            else
-            {
-                orbOnRight = (anchorLeft + this.Width / 2) >= (work.Left + work.Width / 2);
-                panelLeft = orbOnRight ? (anchorLeft - chatPanel.Width + 6) : (anchorLeft + this.Width - 6);
-                panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
-            }
-
-            if (panelLeft < work.Left + 6) panelLeft = work.Left + 6;
-            if (panelLeft + chatPanel.Width > work.Right - 6) panelLeft = work.Right - chatPanel.Width - 6;
-            if (panelTop < work.Top + 6) panelTop = work.Top + 6;
-            if (panelTop + chatPanel.Height > work.Bottom - 6) panelTop = work.Bottom - chatPanel.Height - 6;
-            chatPanel.Left = panelLeft;
-            chatPanel.Top = panelTop;
+            bool orbOnRight;
+            Point pos = DockController.ComputePanelPosition(dockEdge, anchorLeft, anchorTop, this.Width, this.Height, chatPanel.Width, chatPanel.Height, work, flushEdge, clearHalfOrb, edgePeekOffset, out orbOnRight);
+            chatPanel.Left = pos.X;
+            chatPanel.Top = pos.Y;
             chatPanel.UpdateResizeGripSide(orbOnRight);
         }
 
@@ -4624,56 +4605,30 @@ namespace AgyOrb
             autoDockIdleTimer.Stop();
             ClearPositionAnimations();
             isDockedHidden = false;
-            if (!orbHiddenForPanel)
-            {
-                this.Opacity = 1.0;
-            }
+            this.Opacity = 1.0;
         }
 
         public void MoveLinkedFromPanel(double nextOrbLeft, double nextOrbTop)
         {
             this.Left = nextOrbLeft;
             this.Top = nextOrbTop;
-            if (orbHiddenForPanel)
-            {
-                Rect work = GetWorkAreaForOrb(chatPanel.Left, chatPanel.Top);
-                double pDistL = chatPanel.Left - work.Left;
-                double pDistR = work.Right - (chatPanel.Left + chatPanel.Width);
-                double pDistT = chatPanel.Top - work.Top;
-                if (pDistL > undockThreshold && pDistR > undockThreshold && pDistT > undockThreshold)
-                {
-                    dockEdge = DockEdge.None;
-                    SetOrbHiddenForPanel(false);
-                }
-            }
         }
 
         public void EndPanelLinkedDrag()
         {
+            Rect orbRect = new Rect(this.Left, this.Top, this.Width, this.Height);
             Rect work = GetWorkAreaForOrb(this.Left, this.Top);
-            double distLeft = this.Left - work.Left;
-            double distRight = work.Right - (this.Left + this.Width);
-            double distTop = this.Top - work.Top;
-            if (distLeft <= dockSnapThreshold && distLeft <= distRight && distLeft <= distTop)
+            DockEdge snapped = DockController.ComputeNearestSnapEdge(orbRect, work, dockSnapThreshold);
+            if (snapped != DockEdge.None)
             {
-                dockEdge = DockEdge.Left;
+                dockEdge = snapped;
             }
-            else if (distRight <= dockSnapThreshold && distRight <= distTop)
-            {
-                dockEdge = DockEdge.Right;
-            }
-            else if (distTop <= dockSnapThreshold)
-            {
-                dockEdge = DockEdge.Top;
-            }
-            else if (distLeft > undockThreshold && distRight > undockThreshold && distTop > undockThreshold)
+            else if (DockController.IsOutsideUndock(orbRect, work, undockThreshold))
             {
                 dockEdge = DockEdge.None;
-                SetOrbHiddenForPanel(false);
             }
             dockedLeft = this.Left;
             dockedTop = this.Top;
-
             bool orbOnRight = (dockEdge == DockEdge.Right) || (dockEdge != DockEdge.Left && (chatPanel.Left + chatPanel.Width / 2.0) >= (work.Left + work.Width / 2.0));
             chatPanel.UpdateResizeGripSide(orbOnRight);
             SavePosition();
@@ -4862,7 +4817,7 @@ namespace AgyOrb
                     try
                     {
                         IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                        if (hwnd != IntPtr.Zero && !orbHiddenForPanel && (chatPanel == null || !chatPanel.IsActive))
+                        if (hwnd != IntPtr.Zero && (chatPanel == null || !chatPanel.IsActive))
                         {
                             NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
                                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
