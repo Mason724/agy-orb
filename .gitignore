@@ -1,10 +1,14 @@
 AgyOrb.exe
 *.exe
+*.dll
+*.bak
 orb-config.json
 orb.log
 avatar.jpg
 voice/
 uploads/
+webview2/
+webview2-data/
 *.wav
 *.user
 *.tmp

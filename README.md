@@ -2,7 +2,7 @@
   <img src="plugin/assets/logo.svg" width="88" alt="Agy Orb Logo" />
 </p>
 
-<h1 align="center">Agy Orb <small>v2.1.0</small></h1>
+<h1 align="center">Agy Orb <small>v3.0.0</small></h1>
 
 <p align="center">
   专为 Windows 版 <strong>Google Antigravity</strong> 打造的轻量级、<strong>100% 独立</strong>置顶圆形悬浮球插件。<br />
@@ -21,7 +21,8 @@
 
 ## 简体中文
 
-- **零第三方依赖**：原生 C# WPF 可执行文件（`AgyOrb.exe`，约 42 KB）+ 极简 Node.js ESM sidecar。
+- **WebView2（Chromium + DirectComposition）对话窗大升级（`v3.0.0`）**：对话面板升级为原生 WinForms 托管 `Microsoft.Web.WebView2`（DirectComposition），实现真正零闪烁、零震动的 **8 方向自由缩放**；`DWMWA_COLOR_NONE` 彻底消除系统白边 + **`18 px` 真大圆角**（`CreateRoundRectRgn`）+ 星夜紫粉毛玻璃界面与头像渐变光环；内置 **`WebResourceRequested` 本地图片安全串流**（支持中文/emoji 文件名与表情包渲染）、**按已置顶 / 运行中 / 空闲分组的会话抽屉**、可折叠步骤进度卡片、完整 Markdown + 代码块一键复制、以及**硬件左键即时守门员 + JS `setPointerCapture`** 彻底根治拖曳粘鼠。
+- **零第三方手动依赖**：`build.cmd` 自动检测并在缺失时从官方 NuGet 下载 `Microsoft.Web.WebView2` DLL（不污染仓库），一键编译原生 x64 `AgyOrb.exe`。
 - **仅调用官方本地 API**：直连 Antigravity 的 `ConversationService`（`ListConversations` / `CreateConversation`），直接读取 `transcript.jsonl`，并通过 `agentapi send-message --as-user` 发送消息。
 - **双热键分工 + 独立开关（`F9` / `F10`）**：
   - **`F9`（纯语音输入）**：不打开大对话窗，仅在悬浮球旁弹出**无焦点迷你状态胶囊（`VoicePillWindow`）**，显示录音／识别／已输入状态（`10 px` 安全间距、`Owner` + `HWND_TOPMOST` 永不被头像遮住）。
@@ -124,7 +125,8 @@ if (Test-Path ".\avatar.jpg") { Copy-Item ".\avatar.jpg" -Destination $orbDst -F
 
 ## English
 
-- **Zero third-party dependencies**: Native C# WPF executable (`AgyOrb.exe`, ~42 KB) + minimal Node.js ESM sidecar.
+- **WebView2 (Chromium + DirectComposition) Upgrade (`v3.0.0`)**: Chat panel is now a native WinForms-hosted `Microsoft.Web.WebView2` window with **zero-flicker, zero-jitter 8-direction resizing**; `DWMWA_COLOR_NONE` removes system borders with **true `18 px` rounded corners** (`CreateRoundRectRgn`), starry deep-violet glassmorphism, gradient avatar ring, **`WebResourceRequested` local image streaming** (handles Unicode/emoji filenames & sticker packs), **Pinned / Running / Idle conversation drawer**, collapsible step progress card, full Markdown with copy buttons, and **hardware left-button guard + JS `setPointerCapture`** to eliminate sticky dragging.
+- **Automated build dependencies**: `build.cmd` automatically downloads `Microsoft.Web.WebView2` from official NuGet if DLLs are missing (zero binaries committed to git) and builds native x64 `AgyOrb.exe`.
 - **Official local APIs only**: Connects directly to Antigravity's `ConversationService` (`ListConversations` / `CreateConversation`), reads `transcript.jsonl`, and sends messages via `agentapi send-message --as-user`.
 - **Dual Hotkeys + Independent Toggles (`F9` / `F10`)**:
   - **`F9` (Voice-only mode)**: Keeps the chat panel closed and shows a sleek non-focusable **mini voice pill (`VoicePillWindow`)** beside the orb (`10 px` gap, `Owner` + `HWND_TOPMOST` so it never hides behind the orb).

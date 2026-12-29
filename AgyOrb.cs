@@ -223,6 +223,9 @@ namespace AgyOrb
         public static extern bool GetCursorPos(out POINT lpPoint);
 
         [DllImport("user32.dll")]
+        public static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
         public const int WM_ERASEBKGND = 0x0014;
@@ -270,9 +273,9 @@ namespace AgyOrb
         public static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
 
         public static string CurrentLanguage = "zh-Hans";
-        public const string AppVersion = "2.1.0";
+        public const string AppVersion = "3.0.0";
         public const string BuildDate = "2026-12-29";
-        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 8, 12, 0, DateTimeKind.Utc);
+        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 8, 42, 0, DateTimeKind.Utc);
         public const string RepoUrl = "https://github.com/Mason724/agy-orb";
         public const string RepoApiUrl = "https://api.github.com/repos/Mason724/agy-orb/commits/main";
         public const string RepoRawCsUrl = "https://raw.githubusercontent.com/Mason724/agy-orb/main/AgyOrb.cs";
@@ -757,7 +760,7 @@ namespace AgyOrb
             }
         }
 
-        public bool SendMessage(RuntimeInfo rt, string text, string model)
+        public bool SendMessage(RuntimeInfo rt, string text, string model, string conversationId)
         {
             if (rt == null || string.IsNullOrWhiteSpace(text)) return false;
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + rt.port + "/api/messages");
@@ -769,6 +772,7 @@ namespace AgyOrb
             payload["text"] = text;
             payload["slotId"] = "primary";
             if (!string.IsNullOrEmpty(model)) payload["model"] = model;
+            if (!string.IsNullOrEmpty(conversationId)) payload["conversationId"] = conversationId;
             byte[] bytes = Encoding.UTF8.GetBytes(json.Serialize(payload));
             req.ContentLength = bytes.Length;
             using (Stream s = req.GetRequestStream())
@@ -781,9 +785,9 @@ namespace AgyOrb
             }
         }
 
-        public bool NewSession(RuntimeInfo rt)
+        public string NewSession(RuntimeInfo rt)
         {
-            if (rt == null) return false;
+            if (rt == null) return "";
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + rt.port + "/api/sessions/new");
             req.Method = "POST";
             req.ContentType = "application/json; charset=utf-8";
@@ -796,8 +800,15 @@ namespace AgyOrb
                 s.Write(bytes, 0, bytes.Length);
             }
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
             {
-                return ((int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300);
+                string body = sr.ReadToEnd();
+                Dictionary<string, object> obj = json.Deserialize<Dictionary<string, object>>(body);
+                if (obj != null && obj.ContainsKey("activeConversationId") && obj["activeConversationId"] != null)
+                {
+                    return obj["activeConversationId"].ToString();
+                }
+                return "";
             }
         }
 
@@ -2050,7 +2061,7 @@ namespace AgyOrb
             string exePath, modelPath, tokensPath;
             if (!HasLocalSenseVoice(out exePath, out modelPath, out tokensPath))
             {
-                NativeMethods.LogOrb("[Voice] Local SenseVoice files missing (place under voice\\), falling back to Win+H"); statusLabel.Text = NativeMethods.Tr("未找到離線模型，改用 Win+H", "未找到离线模型，改用 Win+H", "Offline model missing, using Win+H");
+                NativeMethods.LogOrb("[Voice] Local SenseVoice files missing, falling back to Win+H");
                 Task.Factory.StartNew(() =>
                 {
                     System.Threading.Thread.Sleep(80);
@@ -2065,11 +2076,11 @@ namespace AgyOrb
             {
                 try
                 {
-                    voiceWavPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "agy_voice_" + DateTime.Now.Ticks + ".wav");
-                    NativeMethods.mciSendString("close agyrec", null, 0, IntPtr.Zero);
-                    int r1 = NativeMethods.mciSendString("open new Type waveaudio Alias agyrec", null, 0, IntPtr.Zero);
-                    int rSet = NativeMethods.mciSendString("set agyrec bitspersample 16 channels 1 samplespersec 16000 alignment 2 bytespersec 32000", null, 0, IntPtr.Zero);
-                    int r2 = NativeMethods.mciSendString("record agyrec", null, 0, IntPtr.Zero);
+                    voiceWavPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "agyorb_voice_" + DateTime.Now.Ticks + ".wav");
+                    NativeMethods.mciSendString("close agyorbrec", null, 0, IntPtr.Zero);
+                    int r1 = NativeMethods.mciSendString("open new Type waveaudio Alias agyorbrec", null, 0, IntPtr.Zero);
+                    int rSet = NativeMethods.mciSendString("set agyorbrec bitspersample 16 channels 1 samplespersec 16000 alignment 2 bytespersec 32000", null, 0, IntPtr.Zero);
+                    int r2 = NativeMethods.mciSendString("record agyorbrec", null, 0, IntPtr.Zero);
                     if (rSet != 0)
                     {
                         NativeMethods.LogOrb("[Voice] mci set warning rc=" + rSet + " (" + NativeMethods.GetMciError(rSet) + ")");
@@ -2077,7 +2088,7 @@ namespace AgyOrb
                     if (r1 != 0 || r2 != 0)
                     {
                         NativeMethods.LogOrb("[Voice] mci start failed open=" + r1 + " (" + NativeMethods.GetMciError(r1) + ") record=" + r2 + " (" + NativeMethods.GetMciError(r2) + ")");
-                        NativeMethods.mciSendString("close agyrec", null, 0, IntPtr.Zero);
+                        NativeMethods.mciSendString("close agyorbrec", null, 0, IntPtr.Zero);
                         NativeMethods.PlayBeep(330, 90);
                         ResetMicButton();
                         statusLabel.Text = "麥克風啟動失敗";
@@ -2116,9 +2127,9 @@ namespace AgyOrb
             int rClose = -1;
             try
             {
-                rStop = NativeMethods.mciSendString("stop agyrec", null, 0, IntPtr.Zero);
-                rSave = NativeMethods.mciSendString("save agyrec \"" + wavToRead + "\"", null, 0, IntPtr.Zero);
-                rClose = NativeMethods.mciSendString("close agyrec", null, 0, IntPtr.Zero);
+                rStop = NativeMethods.mciSendString("stop agyorbrec", null, 0, IntPtr.Zero);
+                rSave = NativeMethods.mciSendString("save agyorbrec \"" + wavToRead + "\"", null, 0, IntPtr.Zero);
+                rClose = NativeMethods.mciSendString("close agyorbrec", null, 0, IntPtr.Zero);
                 if (rStop != 0)
                 {
                     NativeMethods.LogOrb("[Voice] mci stop warning rc=" + rStop + " (" + NativeMethods.GetMciError(rStop) + ")");
@@ -2142,7 +2153,7 @@ namespace AgyOrb
             catch (Exception ex)
             {
                 NativeMethods.LogOrb("[Voice] stop/save exception: " + ex);
-                try { NativeMethods.mciSendString("close agyrec", null, 0, IntPtr.Zero); } catch { }
+                try { NativeMethods.mciSendString("close agyorbrec", null, 0, IntPtr.Zero); } catch { }
                 NativeMethods.PlayBeep(330, 90);
                 ResetMicButton();
                 statusLabel.Text = "錄音儲存失敗";
@@ -2514,7 +2525,7 @@ namespace AgyOrb
             {
                 TextBlock empty = new TextBlock
                 {
-                    Text = "在下面輸入訊息就能直接開始對話 ✨",
+                    Text = "在下方輸入訊息即可開始對話 ✨",
                     Foreground = new SolidColorBrush(Color.FromRgb(180, 168, 220)),
                     FontSize = 12,
                     TextWrapping = TextWrapping.Wrap,
@@ -3297,7 +3308,7 @@ namespace AgyOrb
     public class OrbWindow : Window
     {
         private readonly SidecarClient client = new SidecarClient();
-        private readonly ChatPanelWindow chatPanel;
+        private readonly ChatWebViewForm chatPanel;
         private readonly VoicePillWindow voicePill;
         private readonly EdgeSnapHintWindow snapHint;
         private SettingsWindow settingsWindow;
@@ -3313,6 +3324,8 @@ namespace AgyOrb
         private double startLeft;
         private double startTop;
         private bool isPolling = false;
+        private bool isCreatingNewSession = false;
+        private string lockedNewConversationId = "";
         private string currentPhase = "offline";
         public bool IsTaskRunning
         {
@@ -3361,7 +3374,7 @@ namespace AgyOrb
         private MenuItem menuLeft;
         private MenuItem menuTop;
         private MenuItem menuExit;
-        private string uiLanguage = "zh-Hans";
+        private string uiLanguage = "zh-Hant";
         private const double EdgeOpenMargin = 4.0;
 
         private bool isDockedHidden = false;
@@ -3594,7 +3607,7 @@ namespace AgyOrb
             menuLeft.Click += (s, e) => SnapToEdge(DockEdge.Left);
             menuTop = new MenuItem { Header = "貼靠螢幕頂緣" };
             menuTop.Click += (s, e) => SnapToEdge(DockEdge.Top);
-            menuExit = new MenuItem { Header = "退出懸浮球" };
+            menuExit = new MenuItem { Header = "退出 Agy Orb" };
             menuExit.Click += (s, e) => Application.Current.Shutdown();
             menu.Items.Add(menuToggle);
             menu.Items.Add(menuVoice);
@@ -3623,7 +3636,7 @@ namespace AgyOrb
 
             RestorePosition();
 
-            chatPanel = new ChatPanelWindow(this, avatarSource);
+            chatPanel = new ChatWebViewForm(this);
             chatPanel.IsVisibleChanged += (s, e) =>
             {
                 if (!chatPanel.IsVisible)
@@ -3633,8 +3646,8 @@ namespace AgyOrb
             };
             if (savedPanelWidth >= chatPanel.MinWidth && savedPanelHeight >= chatPanel.MinHeight)
             {
-                chatPanel.Width = Math.Min(chatPanel.MaxWidth, savedPanelWidth);
-                chatPanel.Height = Math.Min(chatPanel.MaxHeight, savedPanelHeight);
+                chatPanel.WpfWidth = Math.Min(chatPanel.MaxWidth, savedPanelWidth);
+                chatPanel.WpfHeight = Math.Min(chatPanel.MaxHeight, savedPanelHeight);
             }
             chatPanel.UpdateModelLabel(selectedModel);
             chatPanel.UpdateScriptLabel(voiceScript);
@@ -3813,8 +3826,8 @@ namespace AgyOrb
                     voiceScript = voiceScript,
                     enableF9 = enableF9,
                     enableF10 = enableF10,
-                    panelWidth = (chatPanel != null && chatPanel.Width > 0) ? chatPanel.Width : savedPanelWidth,
-                    panelHeight = (chatPanel != null && chatPanel.Height > 0) ? chatPanel.Height : savedPanelHeight,
+                    panelWidth = (chatPanel != null && chatPanel.WpfWidth > 0) ? chatPanel.WpfWidth : savedPanelWidth,
+                    panelHeight = (chatPanel != null && chatPanel.WpfHeight > 0) ? chatPanel.WpfHeight : savedPanelHeight,
                     edgePeekOffset = edgePeekOffset,
                     dockSnapThreshold = dockSnapThreshold,
                     undockThreshold = undockThreshold,
@@ -3886,7 +3899,7 @@ namespace AgyOrb
             if (menuRight != null) menuRight.Header = NativeMethods.Tr("貼靠螢幕右緣", "贴靠屏幕右缘", "Dock Right Edge");
             if (menuLeft != null) menuLeft.Header = NativeMethods.Tr("貼靠螢幕左緣", "贴靠屏幕左缘", "Dock Left Edge");
             if (menuTop != null) menuTop.Header = NativeMethods.Tr("貼靠螢幕頂緣", "贴靠屏幕顶缘", "Dock Top Edge");
-            if (menuExit != null) menuExit.Header = NativeMethods.Tr("退出懸浮球", "退出悬浮球", "Exit Agy Orb");
+            if (menuExit != null) menuExit.Header = NativeMethods.Tr("退出 Agy Orb", "退出 Agy Orb", "Exit Agy Orb");
             if (chatPanel != null) chatPanel.ApplyLanguage();
         }
 
@@ -4017,16 +4030,16 @@ namespace AgyOrb
                 ps.AppendLine("    Start-Process -FilePath $exePath -WorkingDirectory $dir");
                 ps.AppendLine("    exit 1");
                 ps.AppendLine("}");
+                ps.AppendLine("$rawBase = 'https://raw.githubusercontent.com/Mason724/agy-orb/main'");
                 ps.AppendLine("$agyCs = Join-Path $dir 'AgyOrb.cs'");
-                ps.AppendLine("$customCs = Join-Path $dir 'CustomOrb.cs'");
-                ps.AppendLine("if (-not (Test-Path $agyCs) -and (Test-Path $customCs)) {");
-                ps.AppendLine("    Write-Host '[Orb Updater] Custom local source detected. Opening GitHub instead of overwriting.' -ForegroundColor Yellow");
-                ps.AppendLine("    Start-Process $repoUrl");
-                ps.AppendLine("    if (Test-Path $tmpCs) { Remove-Item $tmpCs -Force -ErrorAction SilentlyContinue }");
-                ps.AppendLine("    Start-Sleep -Seconds 2");
-                ps.AppendLine("    Start-Process -FilePath $exePath -WorkingDirectory $dir");
-                ps.AppendLine("    exit 0");
-                ps.AppendLine("}");
+                ps.AppendLine("$tmpWv = Join-Path $env:TEMP ('orb_wv_' + $oldPid + '.cs')");
+                ps.AppendLine("$tmpHtml = Join-Path $env:TEMP ('orb_ui_' + $oldPid + '.html')");
+                ps.AppendLine("$tmpBuild = Join-Path $env:TEMP ('orb_build_' + $oldPid + '.cmd')");
+                ps.AppendLine("try {");
+                ps.AppendLine("    Invoke-WebRequest -Uri ($rawBase + '/ChatWebViewForm.cs') -OutFile $tmpWv -UseBasicParsing -TimeoutSec 20 -Headers @{ 'User-Agent' = 'AgyOrb-Updater' }");
+                ps.AppendLine("    Invoke-WebRequest -Uri ($rawBase + '/chat-ui.html') -OutFile $tmpHtml -UseBasicParsing -TimeoutSec 20 -Headers @{ 'User-Agent' = 'AgyOrb-Updater' }");
+                ps.AppendLine("    Invoke-WebRequest -Uri ($rawBase + '/build.cmd') -OutFile $tmpBuild -UseBasicParsing -TimeoutSec 20 -Headers @{ 'User-Agent' = 'AgyOrb-Updater' }");
+                ps.AppendLine("} catch { Write-Host ('[Orb Updater] Extra file download failed: ' + $_) -ForegroundColor Red; Start-Process $exePath -WorkingDirectory $dir; exit 1 }");
                 ps.AppendLine("Write-Host '[Orb Updater] Waiting for old instance to exit...' -ForegroundColor Gray");
                 ps.AppendLine("for ($i = 0; $i -lt 40; $i++) {");
                 ps.AppendLine("    $p = Get-Process -Id $oldPid -ErrorAction SilentlyContinue");
@@ -4037,6 +4050,9 @@ namespace AgyOrb
                 ps.AppendLine("try {");
                 ps.AppendLine("    if (Test-Path $agyCs) { Copy-Item $agyCs $bakCs -Force }");
                 ps.AppendLine("    Copy-Item $tmpCs $agyCs -Force");
+                ps.AppendLine("    Copy-Item $tmpWv (Join-Path $dir 'ChatWebViewForm.cs') -Force");
+                ps.AppendLine("    Copy-Item $tmpHtml (Join-Path $dir 'chat-ui.html') -Force");
+                ps.AppendLine("    Copy-Item $tmpBuild $buildCmd -Force");
                 ps.AppendLine("    Write-Host '[Orb Updater] Rebuilding AgyOrb.exe...' -ForegroundColor Cyan");
                 ps.AppendLine("    $res = cmd /c \"`\"$buildCmd`\"\"");
                 ps.AppendLine("    $code = $LASTEXITCODE");
@@ -4092,8 +4108,8 @@ namespace AgyOrb
                 tuckCooldownMs = tuckCooldownMs,
                 peekHoverDelayMs = peekHoverDelayMs,
                 panelAutoHideSeconds = panelAutoHideSeconds,
-                panelWidth = (chatPanel != null && chatPanel.Width > 0) ? chatPanel.Width : savedPanelWidth,
-                panelHeight = (chatPanel != null && chatPanel.Height > 0) ? chatPanel.Height : savedPanelHeight,
+                panelWidth = (chatPanel != null && chatPanel.WpfWidth > 0) ? chatPanel.WpfWidth : savedPanelWidth,
+                panelHeight = (chatPanel != null && chatPanel.WpfHeight > 0) ? chatPanel.WpfHeight : savedPanelHeight,
                 enableF9 = enableF9,
                 enableF10 = enableF10,
                 voiceScript = voiceScript,
@@ -4144,10 +4160,10 @@ namespace AgyOrb
             ApplyLanguageToUi();
                 if (next.panelWidth >= chatPanel.MinWidth && next.panelHeight >= chatPanel.MinHeight)
                 {
-                    chatPanel.Width = Math.Min(chatPanel.MaxWidth, next.panelWidth);
-                    chatPanel.Height = Math.Min(chatPanel.MaxHeight, next.panelHeight);
-                    savedPanelWidth = chatPanel.Width;
-                    savedPanelHeight = chatPanel.Height;
+                    chatPanel.WpfWidth = Math.Min(chatPanel.MaxWidth, next.panelWidth);
+                    chatPanel.WpfHeight = Math.Min(chatPanel.MaxHeight, next.panelHeight);
+                    savedPanelWidth = chatPanel.WpfWidth;
+                    savedPanelHeight = chatPanel.WpfHeight;
                 }
             }
 
@@ -4279,6 +4295,11 @@ namespace AgyOrb
         private void Orb_MouseMove(object sender, MouseEventArgs e)
         {
             if (!isDragging) return;
+            if (e.LeftButton != MouseButtonState.Pressed || (NativeMethods.GetAsyncKeyState(0x01) & 0x8000) == 0)
+            {
+                Orb_MouseUp(sender, new MouseButtonEventArgs(e.MouseDevice, e.Timestamp, MouseButton.Left));
+                return;
+            }
             NativeMethods.POINT cur;
             if (!NativeMethods.GetCursorPos(out cur)) return;
             double dpiX, dpiY;
@@ -4480,7 +4501,7 @@ namespace AgyOrb
         public IntPtr GetExternalPasteTargetHwnd()
         {
             IntPtr orbHwnd = new WindowInteropHelper(this).Handle;
-            IntPtr chatHwnd = new WindowInteropHelper(chatPanel).Handle;
+            IntPtr chatHwnd = (chatPanel != null && chatPanel.IsHandleCreated) ? chatPanel.Handle : IntPtr.Zero;
             if (lastExternalForegroundHwnd != IntPtr.Zero && lastExternalForegroundHwnd != orbHwnd && lastExternalForegroundHwnd != chatHwnd)
             {
                 return lastExternalForegroundHwnd;
@@ -4492,7 +4513,7 @@ namespace AgyOrb
         {
             IntPtr fg = NativeMethods.GetForegroundWindow();
             IntPtr orbHwnd = new WindowInteropHelper(this).Handle;
-            IntPtr chatHwnd = new WindowInteropHelper(chatPanel).Handle;
+            IntPtr chatHwnd = (chatPanel != null && chatPanel.IsHandleCreated) ? chatPanel.Handle : IntPtr.Zero;
             if (fg != IntPtr.Zero && fg != orbHwnd && fg != chatHwnd)
             {
                 lastExternalForegroundHwnd = fg;
@@ -4601,9 +4622,9 @@ namespace AgyOrb
             bool flushEdge = panelFlushWhenOrbHidden && (flushWhenDocked || isDockedHidden);
             bool clearHalfOrb = !panelFlushWhenOrbHidden && (flushWhenDocked || isDockedHidden);
             bool orbOnRight;
-            Point pos = DockController.ComputePanelPosition(dockEdge, anchorLeft, anchorTop, this.Width, this.Height, chatPanel.Width, chatPanel.Height, work, flushEdge, clearHalfOrb, edgePeekOffset, out orbOnRight);
-            chatPanel.Left = pos.X;
-            chatPanel.Top = pos.Y;
+            Point pos = DockController.ComputePanelPosition(dockEdge, anchorLeft, anchorTop, this.Width, this.Height, chatPanel.WpfWidth, chatPanel.WpfHeight, work, flushEdge, clearHalfOrb, edgePeekOffset, out orbOnRight);
+            chatPanel.WpfLeft = pos.X;
+            chatPanel.WpfTop = pos.Y;
             chatPanel.UpdateResizeGripSide(orbOnRight);
         }
 
@@ -4637,7 +4658,7 @@ namespace AgyOrb
             }
             dockedLeft = this.Left;
             dockedTop = this.Top;
-            bool orbOnRight = (dockEdge == DockEdge.Right) || (dockEdge != DockEdge.Left && (chatPanel.Left + chatPanel.Width / 2.0) >= (work.Left + work.Width / 2.0));
+            bool orbOnRight = (dockEdge == DockEdge.Right) || (dockEdge != DockEdge.Left && (chatPanel.WpfLeft + chatPanel.WpfWidth / 2.0) >= (work.Left + work.Width / 2.0));
             chatPanel.UpdateResizeGripSide(orbOnRight);
             SavePosition();
         }
@@ -4766,8 +4787,17 @@ namespace AgyOrb
             if (rt == null) return false;
             try
             {
-                bool ok = client.SendMessage(rt, text, selectedModel);
-                if (ok) Dispatcher.BeginInvoke(new Action(PollState));
+                string targetConvId = lockedNewConversationId;
+                bool ok = client.SendMessage(rt, text, selectedModel, targetConvId);
+                if (ok)
+                {
+                    if (!string.IsNullOrEmpty(targetConvId))
+                    {
+                        NativeMethods.LogOrb("[Session] first message sent to new conversation id=" + targetConvId);
+                        lockedNewConversationId = "";
+                    }
+                    Dispatcher.BeginInvoke(new Action(PollState));
+                }
                 return ok;
             }
             catch
@@ -4778,21 +4808,50 @@ namespace AgyOrb
 
         public void RequestNewSession()
         {
+            isCreatingNewSession = true;
+            lockedNewConversationId = "";
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                chatPanel.ForceClearChat();
+                chatPanel.UpdateStatus(NativeMethods.Tr("新對話建立中…", "新建对话中…", "Creating new chat…"), Color.FromRgb(167, 139, 250));
+            }));
             Task.Factory.StartNew(() =>
             {
+                string newId = "";
                 try
                 {
                     RuntimeInfo rt = client.LoadRuntime();
-                    if (rt != null) client.NewSession(rt);
+                    if (rt != null) newId = client.NewSession(rt);
                 }
-                catch { }
-                Dispatcher.BeginInvoke(new Action(() => { chatPanel.ResetMessageSignature(); PollState(); }));
+                catch (Exception ex)
+                {
+                    NativeMethods.LogOrb("[Session] NewSession failed: " + ex.Message);
+                }
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    isCreatingNewSession = false;
+                    if (!string.IsNullOrEmpty(newId))
+                    {
+                        lockedNewConversationId = newId;
+                        NativeMethods.LogOrb("[Session] locked new conversation id=" + newId);
+                        chatPanel.ResetMessageSignature();
+                        chatPanel.UpdateMessages(new List<ChatMessage>());
+                        chatPanel.UpdateSteps(new List<StepItem>());
+                        chatPanel.UpdateStatus(NativeMethods.Tr("新對話已就緒", "新对话已就绪", "New chat ready"), Color.FromRgb(52, 211, 153));
+                    }
+                    else
+                    {
+                        PollState();
+                    }
+                }));
             });
         }
 
         public void RequestSelectSession(string conversationId)
         {
             if (string.IsNullOrEmpty(conversationId)) return;
+            isCreatingNewSession = false;
+            lockedNewConversationId = "";
             Task.Factory.StartNew(() =>
             {
                 try
@@ -4863,6 +4922,15 @@ namespace AgyOrb
                     string activeId = state.ContainsKey("activeConversationId") && state["activeConversationId"] != null
                         ? state["activeConversationId"].ToString()
                         : "";
+                    if (isCreatingNewSession)
+                    {
+                        return;
+                    }
+                    bool isLockedNew = !string.IsNullOrEmpty(lockedNewConversationId);
+                    if (isLockedNew)
+                    {
+                        activeId = lockedNewConversationId;
+                    }
                     List<SessionItem> sessions = new List<SessionItem>();
                     if (state.ContainsKey("sessions") && state["sessions"] is System.Collections.IList)
                     {
@@ -4900,7 +4968,7 @@ namespace AgyOrb
                     chatPanel.UpdateSteps(steps);
 
                     List<ChatMessage> msgs = new List<ChatMessage>();
-                    if (state.ContainsKey("messages") && state["messages"] is System.Collections.IList)
+                    if (!isLockedNew && state.ContainsKey("messages") && state["messages"] is System.Collections.IList)
                     {
                         System.Collections.IList arr = (System.Collections.IList)state["messages"];
                         for (int i = 0; i < arr.Count; i++)
