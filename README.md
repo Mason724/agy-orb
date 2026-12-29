@@ -23,9 +23,14 @@
 
 - **零第三方依赖**：原生 C# WPF 可执行文件（`AgyOrb.exe`，约 42 KB）+ 极简 Node.js ESM sidecar。
 - **仅调用官方本地 API**：直连 Antigravity 的 `ConversationService`（`ListConversations` / `CreateConversation`），直接读取 `transcript.jsonl`，并通过 `agentapi send-message --as-user` 发送消息。
-- **流畅动画与三边贴靠自动隐藏**：旋转渐变光环、轻柔呼吸缩放、多显示器自由拖动（`MonitorFromPoint`）、支持**左／右／上**三边贴靠自动隐藏（延迟 400 ms，露头约 12 px 发光边缘），并根据停靠边智能决定对话面板展开方向。
-- **20 秒智能面板自动隐藏**：对话面板无操作 20 秒后自动收起；录音／转写中、发送中、任务执行中、鼠标停留或正在输入草稿时会自动暂停倒计时。
-- **全局 `F9` 离线语音输入（SenseVoice）+ 自动粘贴**：在任意软件按 **`F9`** 即可滑出悬浮球并打开对话面板（`ShowActivated = false`，不抢原窗口焦点），通过 MCI 本地录音并配 4 种非阻塞提示音，使用 **sherpa-onnx SenseVoice** 离线识别（支持粤语／普通话／英文），完成后自动 `Ctrl+V` 粘贴回原光标位置（未放置离线模型时自动回退到 Windows `Win+H`）。
+- **双热键分工 + 独立开关（`F9` / `F10`）**：
+  - **`F9`（纯语音输入）**：不打开大对话窗，仅在悬浮球旁弹出**无焦点迷你状态胶囊（`VoicePillWindow`）**，显示录音／识别／已输入状态（`10 px` 安全间距、`Owner` + `HWND_TOPMOST` 永不被头像遮住）。
+  - **`F10`（唤出对话窗 + 语音）**：滑出悬浮球并打开对话面板，语音结果直接填入输入框。
+  - 两个热键均可在**悬浮球右键菜单**独立勾选启用／停用，停用后立即调用 `UnregisterHotKey` 释放按键给游戏或其他软件，设置自动保存至 `orb-config.json`。
+- **零延迟 `SendInput` 直接输入**：默认优先使用 Win32 `SendInput(KEYEVENTF_UNICODE)` 批量一次送出文字（超过 200 字自动每 100 字分批），**完全绕过剪贴簿**——零等待秒出字、不怕其他软件锁剪贴簿、也不覆盖你复制的内容（仅在 `SendInput` 失败时才退回单次剪贴簿粘贴）。
+- **离线简繁转换开关**：内置 Win32 `LCMapStringEx` 零依赖简繁转换（保留粤语常用字与标点），支持在**右键菜单**和**对话窗 `繁`/`簡` 按钮**一键切换并持久化（默认繁体中文，可在 `orb-config.json` 或界面切换为简体中文）。
+- **流畅动画与三边贴靠半露隐藏**：旋转渐变光环、轻柔呼吸缩放、多显示器自由拖动（`MonitorFromPoint`），支持**左／右／上**三边贴靠自动隐藏（延迟 400 ms，精准对齐圆心露出**一半头像** `52 px`），**即使放在屏幕中间闲置 6 秒也会自动滑向最近左右边框半露隐藏**，并根据停靠边智能决定面板展开方向。
+- **可自由调整大小的对话面板 + 20 秒自动隐藏**：右下角内置低调拖拉手把（`◢`，最小 `300×360`），拖动结束自动保存尺寸至 `orb-config.json`；无操作 20 秒自动收起面板（录音／转写中、发送中、任务执行中、鼠标停留或正在输入草稿时自动暂停）。
 - **单实例保护**：内置具名 `Mutex`，防止重复启动多颗悬浮球。
 - **Antigravity 同款会话列表**：按**已置顶 / 运行中 / 空闲**分组显示相对时间（`3m`、`2h`、`8d`），当前会话高亮描边。
 - **悬浮球不抢焦点**：采用 `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW` + 定期 `HWND_TOPMOST`。
@@ -68,7 +73,7 @@ if (Test-Path ".\avatar.jpg") { Copy-Item ".\avatar.jpg" -Destination $orbDst -F
 
 ### 离线语音输入配置（可选，强烈推荐）
 
-未配置本地模型时，按 **`F9`** 或点击 🎤 会自动回退到 Windows 内置语音输入（`Win+H`）。如需**更快、完全离线且支持粤语／普通话／英文**的识别体验：
+未配置本地模型时，按 **`F9`**／**`F10`** 或点击 🎤 会自动回退到 Windows 内置语音输入（`Win+H`）。如需**更快、完全离线且支持粤语／普通话／英文**的识别体验：
 
 1. 前往 [k2-fsa/sherpa-onnx Releases](https://github.com/k2-fsa/sherpa-onnx/releases) 下载 `sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts`（Windows x64）与 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17`。
 2. 解压到 `AgyOrb.exe` 同级目录，保持如下结构：
@@ -82,15 +87,19 @@ if (Test-Path ".\avatar.jpg") { Copy-Item ".\avatar.jpg" -Destination $orbDst -F
            ├── model.int8.onnx
            └── tokens.txt
    ```
-3. 在任意软件按 **`F9`** 开始录音（高音提示），再按 **`F9`** 结束并离线转写（中音提示 → 完成高音提示），文字会自动粘贴回原来的输入框！
+3. 在任意软件按 **`F9`** 开始录音（高音提示），再按 **`F9`** 结束并离线转写（中音提示 → 完成高音提示），文字会通过 `SendInput` 毫秒级直接输入到原光标位置！
 
 ### 常用操作
 
 | 操作 | 效果 |
 | --- | --- |
-| **任意位置按 `F9`** | 滑出悬浮球并打开面板（不抢焦点），切换录音／转写，完成后自动 `Ctrl+V` 贴回原前景窗口 |
+| **任意位置按 `F9`** | 纯语音输入（不打开大窗，弹出迷你胶囊），完成后零延迟 `SendInput` 输入回原光标位置 |
+| **任意位置按 `F10`** | 滑出悬浮球并唤出对话窗，直接进行语音输入到输入框 |
+| **右键开关 `F9` / `F10`** | 独立启用／停用对应全局热键，停用即释放按键 |
+| **点击 `繁` / `簡`（或右键）** | 一键切换离线语音输出为繁体中文／简体中文并自动保存 |
+| **拖动面板右下角 `◢`** | 自由调整对话窗大小（最小 `300×360`），自动记忆尺寸 |
 | **鼠标移至边缘悬浮球** | 从屏幕左／右／上边缘平滑滑出 |
-| **鼠标移开** | 约 400 ms 后自动缩回停靠边缘并保留约 12 px 发光露头（右键可开关） |
+| **鼠标移开** | 约 400 ms 后自动缩回停靠边缘并露出**一半头像**（右键可开关） |
 | **按住拖动悬浮球** | 支持多显示器自由移动；距左／右／上边缘 ≤ 20 px 自动吸附，拖离 > 28 px 解除停靠，位置自动保存至 `orb-config.json` |
 | **单击悬浮球** | 展开／收起毛玻璃对话面板（按停靠边智能决定展开方向） |
 | **面板 20 秒无操作** | 自动收起面板并缩回靠边悬浮球（录音／转写中、发送中、任务执行中、鼠标停留或正在输入草稿时不触发） |
@@ -99,7 +108,6 @@ if (Test-Path ".\avatar.jpg") { Copy-Item ".\avatar.jpg" -Destination $orbDst -F
 | **点击 🎤** | 直接在面板输入框内进行语音输入 |
 | **`Enter` / `Shift+Enter`** | 发送消息 / 换行 |
 | **`Esc`** | 收起对话面板 |
-| **右键悬浮球** | 打开／收起对话窗、语音输入（`F9`）、新建对话、开关侧边自动收起、贴靠左／右／上边缘、退出 |
 
 ### 卸载
 
@@ -113,9 +121,14 @@ if (Test-Path ".\avatar.jpg") { Copy-Item ".\avatar.jpg" -Destination $orbDst -F
 
 - **Zero third-party dependencies**: Native C# WPF executable (`AgyOrb.exe`, ~42 KB) + minimal Node.js ESM sidecar.
 - **Official local APIs only**: Connects directly to Antigravity's `ConversationService` (`ListConversations` / `CreateConversation`), reads `transcript.jsonl`, and sends messages via `agentapi send-message --as-user`.
-- **Smooth animations & 3-edge dock auto-hide**: Rotating gradient ring, gentle breathing scale, free multi-monitor dragging (`MonitorFromPoint`), automatic **left / right / top** edge dock & auto-hide (400 ms delay, ~12 px glowing peek strip), and smart panel expand direction.
-- **20s smart panel auto-hide**: Automatically collapses the chat panel after 20 seconds of inactivity — pauses while recording/transcribing, sending, running a task, hovering, or typing a draft.
-- **Global `F9` offline voice input (SenseVoice) + auto-paste**: Press **`F9`** anywhere to slide out the orb and open the panel without stealing focus (`ShowActivated = false`), record locally via MCI with 4 non-blocking beep cues, transcribe offline with **sherpa-onnx SenseVoice** (Cantonese / Mandarin / English), and automatically `Ctrl+V` paste back into your previous foreground window (`Win+H` fallback if offline model is not installed).
+- **Dual Hotkeys + Independent Toggles (`F9` / `F10`)**:
+  - **`F9` (Voice-only mode)**: Keeps the chat panel closed and shows a sleek non-focusable **mini voice pill (`VoicePillWindow`)** beside the orb (`10 px` gap, `Owner` + `HWND_TOPMOST` so it never hides behind the orb).
+  - **`F10` (Summon Panel + Voice)**: Slides out the orb, opens the chat panel, and records directly into the input box.
+  - Toggle `F9` and `F10` independently from the **right-click menu** — disabling immediately calls `UnregisterHotKey` to free the key for games/other apps, persisted in `orb-config.json`.
+- **Zero-wait `SendInput` direct typing**: Uses Win32 `SendInput(KEYEVENTF_UNICODE)` in a single batch (or 100-char batches for >200 chars), **bypassing the clipboard completely** — instant output, immune to clipboard lockers, and never overwrites your clipboard (falls back to a single Win32 clipboard paste only if `SendInput` returns `0`).
+- **Offline Simplified / Traditional Chinese switch**: Built-in Win32 `LCMapStringEx` conversion (preserves Cantonese characters & punctuation), toggleable from the **right-click menu** or the **`繁`/`簡` button** in the chat panel (persisted in `orb-config.json`).
+- **Smooth animations & half-hidden 3-edge dock**: Rotating gradient ring, gentle breathing scale, multi-monitor free dragging (`MonitorFromPoint`), automatic **left / right / top** edge dock & auto-hide (400 ms delay, **exact half-orb peek** at `52 px`), **auto-slides to the nearest left/right edge after 6 s idle even when placed in the middle of the screen**, and smart panel expand direction.
+- **Resizable chat panel + 20s smart auto-hide**: Drag the subtle bottom-right **`◢`** grip (min `300×360`, size saved in `orb-config.json`). Automatically collapses after 20 seconds of inactivity unless recording, transcribing, sending, running a task, hovering, or typing a draft.
 - **Single-instance protection**: Built-in named `Mutex` prevents duplicate orb instances.
 - **Antigravity-style conversation drawer**: Built-in list grouped by **Pinned / Running / Idle** with relative timestamps (`3m`, `2h`, `8d`) and active highlight border.
 - **Non-focus-stealing orb**: Uses `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW` + periodic `HWND_TOPMOST`.
@@ -158,7 +171,7 @@ Open **Settings → Plugins**, make sure **Agy Orb** is enabled. The floating or
 
 ### Offline Voice Input Setup (Optional, Recommended)
 
-Without a local model, pressing **`F9`** or clicking 🎤 gracefully falls back to Windows Voice Typing (`Win+H`). For **faster, fully offline Cantonese / Mandarin / English recognition**:
+Without a local model, pressing **`F9`** / **`F10`** or clicking 🎤 gracefully falls back to Windows Voice Typing (`Win+H`). For **faster, fully offline Cantonese / Mandarin / English recognition**:
 
 1. Download `sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts` (Windows x64) and `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17` from the [k2-fsa/sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases).
 2. Extract them next to `AgyOrb.exe` with the following layout:
@@ -172,16 +185,20 @@ Without a local model, pressing **`F9`** or clicking 🎤 gracefully falls back 
            ├── model.int8.onnx
            └── tokens.txt
    ```
-3. Press **`F9`** anywhere to start recording (high beep), press **`F9`** again to stop & transcribe (mid beep → done high beep), and the text automatically pastes back into your original cursor!
+3. Press **`F9`** anywhere to start recording (high beep), press **`F9`** again to stop & transcribe (mid beep → done high beep), and text is instantly typed at your original cursor via `SendInput`!
 
 ### How to Use
 
 | Action | Result |
 | --- | --- |
-| **Press `F9` anywhere** | Slides out orb & opens panel without stealing focus, toggles voice recording, and auto-pastes (`Ctrl+V`) back to your previous window |
+| **Press `F9` anywhere** | Voice-only mode with mini status pill (panel stays closed); types instantly via `SendInput` |
+| **Press `F10` anywhere** | Slides out orb, opens chat panel, and records directly into the input box |
+| **Right-click `F9` / `F10` toggles** | Independently enable/disable each hotkey and release it when off |
+| **Click `繁` / `簡` (or right-click)** | Switch offline voice output between Traditional and Simplified Chinese |
+| **Drag bottom-right `◢` grip** | Freely resize the chat panel (min `300×360`), saved automatically |
 | **Hover edge orb** | Smoothly slides out from the left / right / top screen edge |
-| **Move mouse away** | Auto-tucks into the docked edge after ~400 ms as a ~12 px glowing strip (toggleable in right-click menu) |
-| **Drag the orb** | Move freely across monitors; snaps within 20 px of left/right/top edge, undocks past 28 px, and saves position (`orb-config.json`) |
+| **Move mouse away** | Auto-tucks after ~400 ms showing **half the orb** (`52 px`, toggleable in right-click menu) |
+| **Drag the orb** | Move freely across monitors; snaps within 20 px of left/right/top edge, undocks past 28 px, saved in `orb-config.json` |
 | **Single-click orb** | Open / close the floating chat panel (smart expand direction based on docked edge) |
 | **Auto-hide panel** | Automatically collapses after 20 s of inactivity (unless recording, sending, running a task, hovering, or typing) |
 | **Click `▾` title bar** | Open the Antigravity-style conversation switcher (Pinned / Running / Idle) |
@@ -189,7 +206,6 @@ Without a local model, pressing **`F9`** or clicking 🎤 gracefully falls back 
 | **Click 🎤** | Toggle voice input directly into the panel input box |
 | **Enter / Shift+Enter** | Send message / insert newline |
 | **Esc** | Collapse chat panel |
-| **Right-click orb** | Open/close chat, voice input (`F9`), new conversation, toggle edge auto-hide, dock left/right/top, exit |
 
 ### Uninstall
 
