@@ -230,9 +230,13 @@ namespace AgyOrb
         public const int WM_ENTERSIZEMOVE = 0x0231;
         public const int WM_EXITSIZEMOVE = 0x0232;
         public const int WMSZ_LEFT = 1;
+        public const int WMSZ_TOP = 3;
         public const int WMSZ_TOPLEFT = 4;
+        public const int WMSZ_TOPRIGHT = 5;
         public const int WMSZ_BOTTOMLEFT = 7;
         public const int WVR_ALIGNTOP = 0x0010;
+        public const int WVR_ALIGNLEFT = 0x0020;
+        public const int WVR_ALIGNBOTTOM = 0x0040;
         public const int WVR_ALIGNRIGHT = 0x0080;
         public const int HTBOTTOMLEFT = 16;
         public const int HTBOTTOMRIGHT = 17;
@@ -276,9 +280,9 @@ namespace AgyOrb
         public static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
 
         public static string CurrentLanguage = "zh-Hans";
-        public const string AppVersion = "2.0.1";
+        public const string AppVersion = "2.0.2";
         public const string BuildDate = "2026-12-29";
-        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 8, 2, 0, DateTimeKind.Utc);
+        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 8, 4, 0, DateTimeKind.Utc);
         public const string RepoUrl = "https://github.com/Mason724/agy-orb";
         public const string RepoApiUrl = "https://api.github.com/repos/Mason724/agy-orb/commits/main";
         public const string RepoRawCsUrl = "https://raw.githubusercontent.com/Mason724/agy-orb/main/AgyOrb.cs";
@@ -871,7 +875,9 @@ namespace AgyOrb
         private bool resizeOnLeft = true;
         private bool isNativeSizing = false;
         private bool isLeftEdgeSizing = false;
+        private bool isTopEdgeSizing = false;
         private int sizingStartRightPx = 0;
+        private int sizingStartBottomPx = 0;
         private bool isHeaderDragging = false;
         private NativeMethods.POINT headerDragStartCursor;
         private double headerDpiX = 1.0;
@@ -1793,40 +1799,59 @@ namespace AgyOrb
             {
                 isNativeSizing = true;
                 isLeftEdgeSizing = false;
+                isTopEdgeSizing = false;
                 NativeMethods.RECT wr;
                 if (NativeMethods.GetWindowRect(hwnd, out wr))
                 {
                     sizingStartRightPx = wr.Right;
+                    sizingStartBottomPx = wr.Bottom;
                 }
             }
             else if (msg == NativeMethods.WM_SIZING && lParam != IntPtr.Zero)
             {
                 int edge = wParam.ToInt32();
                 bool leftSide = (edge == NativeMethods.WMSZ_LEFT || edge == NativeMethods.WMSZ_TOPLEFT || edge == NativeMethods.WMSZ_BOTTOMLEFT);
+                bool topSide = (edge == NativeMethods.WMSZ_TOP || edge == NativeMethods.WMSZ_TOPLEFT || edge == NativeMethods.WMSZ_TOPRIGHT);
                 isLeftEdgeSizing = leftSide;
-                if (leftSide && sizingStartRightPx > 0)
+                isTopEdgeSizing = topSide;
+
+                NativeMethods.RECT rect = (NativeMethods.RECT)Marshal.PtrToStructure(lParam, typeof(NativeMethods.RECT));
+                bool modified = false;
+                if (leftSide && sizingStartRightPx > 0 && rect.Right != sizingStartRightPx)
                 {
-                    NativeMethods.RECT rect = (NativeMethods.RECT)Marshal.PtrToStructure(lParam, typeof(NativeMethods.RECT));
-                    if (rect.Right != sizingStartRightPx)
-                    {
-                        rect.Right = sizingStartRightPx;
-                        Marshal.StructureToPtr(rect, lParam, false);
-                    }
+                    rect.Right = sizingStartRightPx;
+                    modified = true;
+                }
+                if (topSide && sizingStartBottomPx > 0 && rect.Bottom != sizingStartBottomPx)
+                {
+                    rect.Bottom = sizingStartBottomPx;
+                    modified = true;
+                }
+                if (modified)
+                {
+                    Marshal.StructureToPtr(rect, lParam, false);
+                }
+                if (leftSide || topSide)
+                {
                     handled = true;
                     return new IntPtr(1);
                 }
             }
-            else if (msg == NativeMethods.WM_NCCALCSIZE && wParam != IntPtr.Zero && isNativeSizing && isLeftEdgeSizing)
+            else if (msg == NativeMethods.WM_NCCALCSIZE && wParam != IntPtr.Zero && isNativeSizing)
             {
-                // Anchor cached DWM pixels to the RIGHT edge during left-edge resize (eliminates 1-frame left-shift jitter)
+                int align = 0;
+                align |= isLeftEdgeSizing ? NativeMethods.WVR_ALIGNRIGHT : NativeMethods.WVR_ALIGNLEFT;
+                align |= isTopEdgeSizing ? NativeMethods.WVR_ALIGNBOTTOM : NativeMethods.WVR_ALIGNTOP;
                 handled = true;
-                return new IntPtr(NativeMethods.WVR_ALIGNRIGHT | NativeMethods.WVR_ALIGNTOP);
+                return new IntPtr(align);
             }
             else if (msg == NativeMethods.WM_EXITSIZEMOVE)
             {
                 isNativeSizing = false;
                 isLeftEdgeSizing = false;
+                isTopEdgeSizing = false;
                 sizingStartRightPx = 0;
+                sizingStartBottomPx = 0;
                 ownerOrb.SavePanelSize(this.Width, this.Height);
                 ownerOrb.BringOrbAbovePanel();
                 ResetAutoHideTimer();
