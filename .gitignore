@@ -4,6 +4,7 @@ orb-config.json
 orb.log
 avatar.jpg
 voice/
+uploads/
 *.wav
 *.user
 *.tmp

@@ -29,7 +29,11 @@
   - 两个热键均可在**悬浮球右键菜单**独立勾选启用／停用，停用后立即调用 `UnregisterHotKey` 释放按键给游戏或其他软件，设置自动保存至 `orb-config.json`。
 - **零延迟 `SendInput` 直接输入**：默认优先使用 Win32 `SendInput(KEYEVENTF_UNICODE)` 批量一次送出文字（超过 200 字自动每 100 字分批），**完全绕过剪贴簿**——零等待秒出字、不怕其他软件锁剪贴簿、也不覆盖你复制的内容（仅在 `SendInput` 失败时才退回单次剪贴簿粘贴）。
 - **离线简繁转换开关**：内置 Win32 `LCMapStringEx` 零依赖简繁转换（保留粤语常用字与标点），支持在**右键菜单**和**对话窗 `繁`/`簡` 按钮**一键切换并持久化（默认繁体中文，可在 `orb-config.json` 或界面切换为简体中文）。
-- **流畅动画与三边贴靠半露隐藏**：旋转渐变光环、轻柔呼吸缩放、多显示器自由拖动（`MonitorFromPoint`），支持**左／右／上**三边贴靠自动隐藏（延迟 400 ms，精准对齐圆心露出**一半头像** `52 px`），**即使放在屏幕中间闲置 6 秒也会自动滑向最近左右边框半露隐藏**，并根据停靠边智能决定面板展开方向。
+- **三语界面切换（繁 / 简 / EN）**：右键菜单 **`語言 / Language`** 与设置窗口均可一键切换 **繁體中文 / 简体中文 / English** 并即时生效，设置保存至 `orb-config.json`（公开版默认简体中文）。
+- **可视化参数设置窗口（15 项可调）**：右键 **`⚙ 参数设置…`** 打开深紫玻璃风设置窗，自定义靠边半露偏移、磁吸距离、解除距离、缩回延迟、空闲飞边秒数、防弹冷却、停留弹出延迟、面板自动隐藏秒数、面板宽高、热键开关、简繁输出、胶囊保留时长与显示语言，**免重启即时生效**。
+- **磁吸发光提示条 + 防误触保护**：拖动靠近左／右／上边缘时淡入紫粉金渐变发光细条并提亮外环；放手平滑弹滑缩成半露（默认 `52 px`），自带 `650 ms` 防反弹冷却与 `200 ms` 悬停防刷过延迟。
+- **原生级零抖动调整大小 + 联动拖拽 + 任意文件/贴图**：按球所在侧自动切换左下角 **`◣`**／右下角 **`◢`** 手把，采用**单次原子 Win32 `SetWindowPos`** 一次更新位置与宽高（彻底消除边缘撕裂抖动）；拖动标题栏时球与面板同步移动；输入栏左侧 **`+`** 与拖放支持**任意文件**，`Ctrl+V` 支持粘贴截图并显示缩略图/文件卡片预览。
+- **中文输入法（IME）候选窗精准定位修复**：启用 `imm32.dll` `ImmSetCompositionWindow` / `ImmSetCandidateWindow` 实时跟随光标，并在对话窗激活时暂停后台轮询 `HWND_TOPMOST` 抢层，解决透明置顶窗下 Rime／仓颉／速成／拼音候选窗被遮挡或失踪问题。
 - **可自由调整大小的对话面板 + 20 秒自动隐藏**：右下角内置低调拖拉手把（`◢`，最小 `300×360`），拖动结束自动保存尺寸至 `orb-config.json`；无操作 20 秒自动收起面板（录音／转写中、发送中、任务执行中、鼠标停留或正在输入草稿时自动暂停）。
 - **单实例保护**：内置具名 `Mutex`，防止重复启动多颗悬浮球。
 - **Antigravity 同款会话列表**：按**已置顶 / 运行中 / 空闲**分组显示相对时间（`3m`、`2h`、`8d`），当前会话高亮描边。
@@ -127,7 +131,11 @@ if (Test-Path ".\avatar.jpg") { Copy-Item ".\avatar.jpg" -Destination $orbDst -F
   - Toggle `F9` and `F10` independently from the **right-click menu** — disabling immediately calls `UnregisterHotKey` to free the key for games/other apps, persisted in `orb-config.json`.
 - **Zero-wait `SendInput` direct typing**: Uses Win32 `SendInput(KEYEVENTF_UNICODE)` in a single batch (or 100-char batches for >200 chars), **bypassing the clipboard completely** — instant output, immune to clipboard lockers, and never overwrites your clipboard (falls back to a single Win32 clipboard paste only if `SendInput` returns `0`).
 - **Offline Simplified / Traditional Chinese switch**: Built-in Win32 `LCMapStringEx` conversion (preserves Cantonese characters & punctuation), toggleable from the **right-click menu** or the **`繁`/`簡` button** in the chat panel (persisted in `orb-config.json`).
-- **Smooth animations & half-hidden 3-edge dock**: Rotating gradient ring, gentle breathing scale, multi-monitor free dragging (`MonitorFromPoint`), automatic **left / right / top** edge dock & auto-hide (400 ms delay, **exact half-orb peek** at `52 px`), **auto-slides to the nearest left/right edge after 6 s idle even when placed in the middle of the screen**, and smart panel expand direction.
+- **Tri-lingual UI (繁 / 简 / EN)**: Switch instantly between **繁體中文**, **简体中文**, and **English** from either the right-click **`語言 / Language`** submenu or the Settings window (saved in `orb-config.json`; public repo defaults to `zh-Hans`).
+- **Visual Settings Window (15 live-tunable parameters)**: Open **`⚙ Settings…`** from the right-click menu to customize edge peek offset, snap/undock thresholds, hide delay, idle auto-dock seconds, post-tuck cooldown, hover dwell delay, panel auto-hide seconds, panel size, hotkey toggles, voice SC/TC output, pill duration, and UI language — **all applied live without restart**.
+- **Magnetic edge-snap glow bar & anti-bounce protection**: Shows a smooth gradient glow bar (`EdgeSnapHintWindow`) and boosts the orb ring when dragging into a snap zone; eases into half-orb peek (`52 px`) with a `650 ms` post-tuck cooldown and `200 ms` hover dwell filter.
+- **Zero-jitter atomic resize, linked dragging & any-file/image attachments**: Smart corner grip (**`◣`** bottom-left when orb is on right, **`◢`** bottom-right when orb is on left) powered by a **single atomic Win32 `SetWindowPos`** call so the anchored edge never vibrates; dragging the header moves orb & panel together; left-side **`+`** button & drag-and-drop accept **any file**, and `Ctrl+V` pastes clipboard screenshots with thumbnail/file chip previews.
+- **IME candidate window fix**: Uses `imm32.dll` (`ImmSetCompositionWindow` / `ImmSetCandidateWindow`) to track the caret in real time and skips background `HWND_TOPMOST` promotion while the chat panel is active so Rime / Cangjie / Quick / Pinyin candidate windows always display properly.
 - **Resizable chat panel + 20s smart auto-hide**: Drag the subtle bottom-right **`◢`** grip (min `300×360`, size saved in `orb-config.json`). Automatically collapses after 20 seconds of inactivity unless recording, transcribing, sending, running a task, hovering, or typing a draft.
 - **Single-instance protection**: Built-in named `Mutex` prevents duplicate orb instances.
 - **Antigravity-style conversation drawer**: Built-in list grouped by **Pinned / Running / Idle** with relative timestamps (`3m`, `2h`, `8d`) and active highlight border.

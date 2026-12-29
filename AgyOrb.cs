@@ -38,6 +38,16 @@ namespace AgyOrb
         public bool enableF10 = true;
         public double panelWidth = 0;
         public double panelHeight = 0;
+        public double edgePeekOffset = 52.0;
+        public double dockSnapThreshold = 56.0;
+        public double undockThreshold = 72.0;
+        public int edgeHideDelayMs = 400;
+        public int idleAutoDockSeconds = 6;
+        public int tuckCooldownMs = 650;
+        public int peekHoverDelayMs = 200;
+        public int panelAutoHideSeconds = 20;
+        public int voicePillHoldMs = 1400;
+        public string uiLanguage = "zh-Hans";
     }
 
     public class StepItem
@@ -86,8 +96,10 @@ namespace AgyOrb
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
+        public const uint SWP_NOCOPYBITS = 0x0100;
         public const int WM_HOTKEY = 0x0312;
         public const int HOTKEY_ID_VOICE = 0x4156;
         public const int HOTKEY_ID_SUMMON_VOICE = 0x4157;
@@ -117,6 +129,54 @@ namespace AgyOrb
 
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        public const uint CFS_POINT = 0x0002;
+        public const uint CFS_CANDIDATEPOS = 0x0040;
+        public const uint CFS_EXCLUDE = 0x0080;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct CANDIDATEFORM
+        {
+            public uint dwIndex;
+            public uint dwStyle;
+            public POINT ptCurrentPos;
+            public RECT rcArea;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct COMPOSITIONFORM
+        {
+            public uint dwStyle;
+            public POINT ptCurrentPos;
+            public RECT rcArea;
+        }
+
+        [DllImport("imm32.dll")]
+        public static extern IntPtr ImmGetContext(IntPtr hWnd);
+
+        [DllImport("imm32.dll")]
+        public static extern bool ImmReleaseContext(IntPtr hWnd, IntPtr hIMC);
+
+        [DllImport("imm32.dll")]
+        public static extern bool ImmSetCandidateWindow(IntPtr hIMC, ref CANDIDATEFORM lpCandidate);
+
+        [DllImport("imm32.dll")]
+        public static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
+
+        public static string CurrentLanguage = "zh-Hans";
+
+        public static string Tr(string zhHant, string zhHans, string en)
+        {
+            if (CurrentLanguage == "en") return en;
+            if (CurrentLanguage == "zh-Hans") return zhHans;
+            return zhHant;
+        }
 
         public const byte VK_LWIN = 0x5B;
         public const byte VK_H = 0x48;
@@ -689,6 +749,33 @@ namespace AgyOrb
         private string lastRenderSignature = "";
         private bool isSending = false;
         private readonly DispatcherTimer autoHideTimer;
+        private readonly List<string> pendingImagePaths = new List<string>();
+        private readonly Border attachmentBar;
+        private readonly WrapPanel attachmentPanel;
+        private readonly Border resizeGrip;
+        private readonly TextBlock resizeGripGlyph;
+        private bool resizeOnLeft = true;
+        private bool isResizingPanel = false;
+        private NativeMethods.POINT resizeStartCursor;
+        private double resizeDpiX = 1.0;
+        private double resizeDpiY = 1.0;
+        private int resizeStartLeftPx;
+        private int resizeStartTopPx;
+        private int resizeStartRightPx;
+        private int resizeStartWidthPx;
+        private int resizeStartHeightPx;
+        private int resizeLastLeftPx;
+        private int resizeLastWidthPx;
+        private int resizeLastHeightPx;
+        private IntPtr resizeHwnd = IntPtr.Zero;
+        private bool isHeaderDragging = false;
+        private NativeMethods.POINT headerDragStartCursor;
+        private double headerDpiX = 1.0;
+        private double headerDpiY = 1.0;
+        private double headerStartPanelLeft;
+        private double headerStartPanelTop;
+        private double headerStartOrbLeft;
+        private double headerStartOrbTop;
 
         public ChatPanelWindow(OrbWindow orb, ImageSource avatarSource)
         {
@@ -739,6 +826,7 @@ namespace AgyOrb
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             // Header
             Border header = new Border();
@@ -746,7 +834,46 @@ namespace AgyOrb
             header.Background = new SolidColorBrush(Color.FromArgb(110, 42, 30, 76));
             header.BorderBrush = new SolidColorBrush(Color.FromArgb(60, 196, 181, 253));
             header.BorderThickness = new Thickness(0, 0, 0, 1);
-            header.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) this.DragMove(); };
+            header.MouseLeftButtonDown += (s, e) =>
+            {
+                if (e.ButtonState != MouseButtonState.Pressed) return;
+                isHeaderDragging = true;
+                NativeMethods.GetCursorPos(out headerDragStartCursor);
+                headerDpiX = 1.0;
+                headerDpiY = 1.0;
+                PresentationSource src = PresentationSource.FromVisual(this);
+                if (src != null && src.CompositionTarget != null)
+                {
+                    headerDpiX = src.CompositionTarget.TransformToDevice.M11;
+                    headerDpiY = src.CompositionTarget.TransformToDevice.M22;
+                }
+                headerStartPanelLeft = this.Left;
+                headerStartPanelTop = this.Top;
+                headerStartOrbLeft = ownerOrb.Left;
+                headerStartOrbTop = ownerOrb.Top;
+                ownerOrb.BeginPanelLinkedDrag();
+                header.CaptureMouse();
+                ResetAutoHideTimer();
+            };
+            header.MouseMove += (s, e) =>
+            {
+                if (!isHeaderDragging) return;
+                NativeMethods.POINT cur;
+                if (!NativeMethods.GetCursorPos(out cur)) return;
+                double dx = (cur.X - headerDragStartCursor.X) / headerDpiX;
+                double dy = (cur.Y - headerDragStartCursor.Y) / headerDpiY;
+                this.Left = headerStartPanelLeft + dx;
+                this.Top = headerStartPanelTop + dy;
+                ownerOrb.MoveLinkedFromPanel(headerStartOrbLeft + dx, headerStartOrbTop + dy);
+            };
+            header.MouseLeftButtonUp += (s, e) =>
+            {
+                if (!isHeaderDragging) return;
+                isHeaderDragging = false;
+                header.ReleaseMouseCapture();
+                ownerOrb.EndPanelLinkedDrag();
+                ResetAutoHideTimer();
+            };
 
             Grid headerGrid = new Grid();
             headerGrid.Margin = new Thickness(14, 0, 10, 0);
@@ -875,11 +1002,30 @@ namespace AgyOrb
             inputWrap.BorderThickness = new Thickness(1);
 
             Grid inputGrid = new Grid();
+            inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Button attachBtn = new Button();
+            attachBtn.Content = "+";
+            attachBtn.ToolTip = "加入圖片或檔案";
+            attachBtn.Width = 26;
+            attachBtn.Height = 28;
+            attachBtn.Margin = new Thickness(0, 0, 6, 0);
+            attachBtn.Foreground = new SolidColorBrush(Color.FromRgb(221, 214, 254));
+            attachBtn.Background = new SolidColorBrush(Color.FromArgb(95, 58, 45, 102));
+            attachBtn.FontSize = 15;
+            attachBtn.FontWeight = FontWeights.SemiBold;
+            attachBtn.BorderThickness = new Thickness(0);
+            attachBtn.Cursor = Cursors.Hand;
+            attachBtn.Template = MakeRoundedButtonTemplate(10);
+            attachBtn.VerticalAlignment = VerticalAlignment.Bottom;
+            attachBtn.Click += (s, e) => OpenFilePicker();
+            Grid.SetColumn(attachBtn, 0);
+            inputGrid.Children.Add(attachBtn);
 
             inputBox = new TextBox();
             inputBox.Background = Brushes.Transparent;
@@ -893,8 +1039,18 @@ namespace AgyOrb
             inputBox.MaxHeight = 90;
             inputBox.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             inputBox.VerticalContentAlignment = VerticalAlignment.Center;
+            InputMethod.SetIsInputMethodEnabled(inputBox, true);
+            InputMethod.SetPreferredImeState(inputBox, InputMethodState.On);
+            inputBox.PreviewMouseDown += (s, e) =>
+            {
+                if (!this.IsActive) this.Activate();
+                inputBox.Focus();
+                Keyboard.Focus(inputBox);
+                UpdateImePosition();
+            };
+            inputBox.GotKeyboardFocus += (s, e) => UpdateImePosition();
             inputBox.PreviewKeyDown += InputBox_PreviewKeyDown;
-            Grid.SetColumn(inputBox, 0);
+            Grid.SetColumn(inputBox, 1);
             inputGrid.Children.Add(inputBox);
 
             modelBtn = new Button();
@@ -912,7 +1068,7 @@ namespace AgyOrb
             modelBtn.Template = MakeRoundedButtonTemplate(10);
             modelBtn.VerticalAlignment = VerticalAlignment.Bottom;
             modelBtn.Click += (s, e) => OpenModelMenu();
-            Grid.SetColumn(modelBtn, 1);
+            Grid.SetColumn(modelBtn, 2);
             inputGrid.Children.Add(modelBtn);
 
             micBtn = new Button();
@@ -929,7 +1085,7 @@ namespace AgyOrb
             micBtn.Template = MakeRoundedButtonTemplate(11);
             micBtn.VerticalAlignment = VerticalAlignment.Bottom;
             micBtn.Click += (s, e) => StartVoiceInput();
-            Grid.SetColumn(micBtn, 2);
+            Grid.SetColumn(micBtn, 3);
             inputGrid.Children.Add(micBtn);
 
             scriptBtn = new Button();
@@ -952,7 +1108,7 @@ namespace AgyOrb
                 string next = ownerOrb.IsTraditionalScript ? "simplified" : "traditional";
                 ownerOrb.SetVoiceScript(next);
             };
-            Grid.SetColumn(scriptBtn, 3);
+            Grid.SetColumn(scriptBtn, 4);
             inputGrid.Children.Add(scriptBtn);
 
             sendBtn = new Button();
@@ -972,49 +1128,134 @@ namespace AgyOrb
             sendBtn.Template = MakeRoundedButtonTemplate(11);
             sendBtn.VerticalAlignment = VerticalAlignment.Bottom;
             sendBtn.Click += (s, e) => DoSend();
-            Grid.SetColumn(sendBtn, 4);
+            Grid.SetColumn(sendBtn, 5);
             inputGrid.Children.Add(sendBtn);
 
+            attachmentPanel = new WrapPanel { Orientation = Orientation.Horizontal };
+            attachmentBar = new Border
+            {
+                Margin = new Thickness(12, 2, 12, 2),
+                Padding = new Thickness(6, 5, 6, 5),
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(Color.FromArgb(150, 32, 26, 56)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(90, 167, 139, 250)),
+                BorderThickness = new Thickness(1),
+                Visibility = Visibility.Collapsed,
+                Child = attachmentPanel
+            };
+            Grid.SetRow(attachmentBar, 4);
+            root.Children.Add(attachmentBar);
+
             inputWrap.Child = inputGrid;
-            Grid.SetRow(inputWrap, 4);
+            Grid.SetRow(inputWrap, 5);
             root.Children.Add(inputWrap);
 
-            // Subtle bottom-right resize grip (works cleanly with AllowsTransparency + rounded corners)
-            System.Windows.Controls.Primitives.Thumb resizeGrip = new System.Windows.Controls.Primitives.Thumb
+            // Smart corner resize grip using absolute Win32 GetCursorPos (zero jitter!)
+            resizeGripGlyph = new TextBlock
             {
-                Width = 18,
-                Height = 18,
-                HorizontalAlignment = HorizontalAlignment.Right,
+                Text = "◣",
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(140, 196, 181, 253)),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Bottom
+            };
+            resizeGrip = new Border
+            {
+                Width = 22,
+                Height = 22,
+                HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Bottom,
-                Margin = new Thickness(0, 0, 5, 5),
-                Cursor = Cursors.SizeNWSE,
+                Margin = new Thickness(3, 0, 0, 3),
+                Cursor = Cursors.SizeNESW,
                 ToolTip = "拖拉調整對話窗大小",
-                Background = Brushes.Transparent
+                Background = Brushes.Transparent,
+                Child = resizeGripGlyph
             };
-            ControlTemplate gripTpl = new ControlTemplate(typeof(System.Windows.Controls.Primitives.Thumb));
-            FrameworkElementFactory gripGrid = new FrameworkElementFactory(typeof(Grid));
-            gripGrid.SetValue(Grid.BackgroundProperty, Brushes.Transparent);
-            FrameworkElementFactory gripText = new FrameworkElementFactory(typeof(TextBlock));
-            gripText.SetValue(TextBlock.TextProperty, "◢");
-            gripText.SetValue(TextBlock.FontSizeProperty, 11.0);
-            gripText.SetValue(TextBlock.ForegroundProperty, new SolidColorBrush(Color.FromArgb(115, 196, 181, 253)));
-            gripText.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right);
-            gripText.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Bottom);
-            gripGrid.AppendChild(gripText);
-            gripTpl.VisualTree = gripGrid;
-            resizeGrip.Template = gripTpl;
-            resizeGrip.DragDelta += (s, e) =>
+
+            resizeGrip.MouseLeftButtonDown += (s, e) =>
             {
-                double nextW = Math.Max(this.MinWidth, Math.Min(this.MaxWidth, this.Width + e.HorizontalChange));
-                double nextH = Math.Max(this.MinHeight, Math.Min(this.MaxHeight, this.Height + e.VerticalChange));
-                this.Width = nextW;
-                this.Height = nextH;
-                ResetAutoHideTimer();
+                if (e.ButtonState != MouseButtonState.Pressed) return;
+                resizeHwnd = new WindowInteropHelper(this).Handle;
+                if (resizeHwnd == IntPtr.Zero) return;
+                NativeMethods.RECT wr;
+                if (!NativeMethods.GetWindowRect(resizeHwnd, out wr)) return;
+                if (!NativeMethods.GetCursorPos(out resizeStartCursor)) return;
+                isResizingPanel = true;
+                resizeDpiX = 1.0;
+                resizeDpiY = 1.0;
+                PresentationSource src = PresentationSource.FromVisual(this);
+                if (src != null && src.CompositionTarget != null)
+                {
+                    resizeDpiX = src.CompositionTarget.TransformToDevice.M11;
+                    resizeDpiY = src.CompositionTarget.TransformToDevice.M22;
+                }
+                resizeStartLeftPx = wr.Left;
+                resizeStartTopPx = wr.Top;
+                resizeStartRightPx = wr.Right;
+                resizeStartWidthPx = wr.Right - wr.Left;
+                resizeStartHeightPx = wr.Bottom - wr.Top;
+                resizeLastLeftPx = resizeStartLeftPx;
+                resizeLastWidthPx = resizeStartWidthPx;
+                resizeLastHeightPx = resizeStartHeightPx;
+                resizeGrip.CaptureMouse();
+                e.Handled = true;
             };
-            resizeGrip.DragCompleted += (s, e) =>
+            resizeGrip.MouseMove += (s, e) =>
             {
+                if (!isResizingPanel || resizeHwnd == IntPtr.Zero) return;
+                NativeMethods.POINT cur;
+                if (!NativeMethods.GetCursorPos(out cur)) return;
+                int dxPx = cur.X - resizeStartCursor.X;
+                int dyPx = cur.Y - resizeStartCursor.Y;
+                int minWPx = (int)Math.Round(this.MinWidth * resizeDpiX);
+                int maxWPx = (int)Math.Round(this.MaxWidth * resizeDpiX);
+                int minHPx = (int)Math.Round(this.MinHeight * resizeDpiY);
+                int maxHPx = (int)Math.Round(this.MaxHeight * resizeDpiY);
+
+                int newHPx = Math.Max(minHPx, Math.Min(maxHPx, resizeStartHeightPx + dyPx));
+                int newWPx;
+                int newLeftPx;
+                if (resizeOnLeft)
+                {
+                    newWPx = Math.Max(minWPx, Math.Min(maxWPx, resizeStartWidthPx - dxPx));
+                    newLeftPx = resizeStartRightPx - newWPx;
+                }
+                else
+                {
+                    newWPx = Math.Max(minWPx, Math.Min(maxWPx, resizeStartWidthPx + dxPx));
+                    newLeftPx = resizeStartLeftPx;
+                }
+
+                if (Math.Abs(newLeftPx - resizeLastLeftPx) < 1 && Math.Abs(newWPx - resizeLastWidthPx) < 1 && Math.Abs(newHPx - resizeLastHeightPx) < 1)
+                {
+                    e.Handled = true;
+                    return;
+                }
+
+                resizeLastLeftPx = newLeftPx;
+                resizeLastWidthPx = newWPx;
+                resizeLastHeightPx = newHPx;
+
+                NativeMethods.SetWindowPos(resizeHwnd, IntPtr.Zero, newLeftPx, resizeStartTopPx, newWPx, newHPx,
+                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOCOPYBITS);
+                e.Handled = true;
+            };
+            resizeGrip.MouseLeftButtonUp += (s, e) =>
+            {
+                if (!isResizingPanel) return;
+                isResizingPanel = false;
+                resizeGrip.ReleaseMouseCapture();
+                NativeMethods.RECT wr;
+                if (resizeHwnd != IntPtr.Zero && NativeMethods.GetWindowRect(resizeHwnd, out wr))
+                {
+                    this.Left = wr.Left / resizeDpiX;
+                    this.Top = wr.Top / resizeDpiY;
+                    this.Width = (wr.Right - wr.Left) / resizeDpiX;
+                    this.Height = (wr.Bottom - wr.Top) / resizeDpiY;
+                }
                 ownerOrb.SavePanelSize(this.Width, this.Height);
                 ResetAutoHideTimer();
+                e.Handled = true;
             };
 
             Grid outerHost = new Grid();
@@ -1022,6 +1263,49 @@ namespace AgyOrb
             outerHost.Children.Add(resizeGrip);
             outer.Child = outerHost;
             this.Content = outer;
+
+            this.AllowDrop = true;
+            this.DragOver += (s, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null && HasAnyExistingFile(files))
+                    {
+                        e.Effects = DragDropEffects.Copy;
+                        e.Handled = true;
+                        return;
+                    }
+                }
+                e.Effects = DragDropEffects.None;
+                e.Handled = true;
+            };
+            this.Drop += (s, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null)
+                    {
+                        bool added = false;
+                        foreach (string f in files)
+                        {
+                            if (!string.IsNullOrEmpty(f) && File.Exists(f))
+                            {
+                                pendingImagePaths.Add(f);
+                                added = true;
+                            }
+                        }
+                        if (added)
+                        {
+                            RefreshAttachmentPreview();
+                            ResetAutoHideTimer();
+                            FocusInput();
+                        }
+                    }
+                }
+                e.Handled = true;
+            };
 
             this.PreviewKeyDown += (s, e) =>
             {
@@ -1060,14 +1344,110 @@ namespace AgyOrb
             this.MouseMove += (s, e) => ResetAutoHideTimer();
             this.PreviewMouseDown += (s, e) => ResetAutoHideTimer();
             this.PreviewKeyDown += (s, e) => ResetAutoHideTimer();
-            inputBox.TextChanged += (s, e) => ResetAutoHideTimer();
+            inputBox.TextChanged += (s, e) => { UpdateImePosition(); ResetAutoHideTimer(); };
+        }
+
+        public void UpdateImePosition()
+        {
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd == IntPtr.Zero || inputBox == null || !inputBox.IsVisible) return;
+                IntPtr hImc = NativeMethods.ImmGetContext(hwnd);
+                if (hImc == IntPtr.Zero) return;
+                try
+                {
+                    int caret = Math.Max(0, Math.Min(inputBox.CaretIndex, inputBox.Text.Length));
+                    Rect caretRect = inputBox.GetRectFromCharacterIndex(caret, false);
+                    if (caretRect.IsEmpty || double.IsNaN(caretRect.Left) || double.IsInfinity(caretRect.Left))
+                    {
+                        caretRect = new Rect(0, 0, 2, 18);
+                    }
+                    Point topLeft = inputBox.TranslatePoint(new Point(caretRect.Left, caretRect.Top), this);
+                    Point bottomRight = inputBox.TranslatePoint(new Point(caretRect.Left + Math.Max(2, caretRect.Width), caretRect.Bottom), this);
+
+                    double dpiX = 1.0, dpiY = 1.0;
+                    PresentationSource src = PresentationSource.FromVisual(this);
+                    if (src != null && src.CompositionTarget != null)
+                    {
+                        dpiX = src.CompositionTarget.TransformToDevice.M11;
+                        dpiY = src.CompositionTarget.TransformToDevice.M22;
+                    }
+
+                    int px = (int)Math.Round(topLeft.X * dpiX);
+                    int py = (int)Math.Round(topLeft.Y * dpiY);
+                    int px2 = (int)Math.Round(bottomRight.X * dpiX);
+                    int py2 = (int)Math.Round(bottomRight.Y * dpiY);
+
+                    NativeMethods.COMPOSITIONFORM comp = new NativeMethods.COMPOSITIONFORM();
+                    comp.dwStyle = NativeMethods.CFS_POINT;
+                    comp.ptCurrentPos = new NativeMethods.POINT { X = px, Y = py };
+                    NativeMethods.ImmSetCompositionWindow(hImc, ref comp);
+
+                    NativeMethods.CANDIDATEFORM cand = new NativeMethods.CANDIDATEFORM();
+                    cand.dwIndex = 0;
+                    cand.dwStyle = NativeMethods.CFS_EXCLUDE;
+                    cand.ptCurrentPos = new NativeMethods.POINT { X = px, Y = py2 };
+                    cand.rcArea = new NativeMethods.RECT { Left = px, Top = py, Right = px2, Bottom = py2 };
+                    NativeMethods.ImmSetCandidateWindow(hImc, ref cand);
+                }
+                finally
+                {
+                    NativeMethods.ImmReleaseContext(hwnd, hImc);
+                }
+            }
+            catch { }
+        }
+
+        public void ApplyLanguage()
+        {
+            if (sendBtn != null && sendBtn.IsEnabled)
+            {
+                sendBtn.Content = NativeMethods.Tr("發送", "发送", "Send");
+            }
+            if (modelBtn != null)
+            {
+                modelBtn.ToolTip = NativeMethods.Tr("選擇發送訊息時使用的模型", "选择发送消息时使用的模型", "Select model for sending messages");
+            }
+            if (micBtn != null)
+            {
+                micBtn.ToolTip = NativeMethods.Tr("語音輸入（全局快捷鍵 F9／F10）", "语音输入（全局快捷键 F9／F10）", "Voice input (Global hotkeys F9 / F10)");
+            }
+            if (resizeGrip != null)
+            {
+                resizeGrip.ToolTip = NativeMethods.Tr("拖拉調整對話窗大小", "拖拽调整对话窗大小", "Drag to resize chat panel");
+            }
+            if (ownerOrb != null)
+            {
+                UpdateScriptLabel(ownerOrb.IsTraditionalScript ? "traditional" : "simplified");
+            }
+        }
+
+        private int autoHideSeconds = 20;
+
+        public void ApplyAutoHideSeconds(int seconds)
+        {
+            autoHideSeconds = Math.Max(0, Math.Min(600, seconds));
+            if (autoHideTimer == null) return;
+            if (autoHideSeconds <= 0)
+            {
+                autoHideTimer.Stop();
+            }
+            else
+            {
+                autoHideTimer.Interval = TimeSpan.FromSeconds(autoHideSeconds);
+                if (this.IsVisible) ResetAutoHideTimer();
+            }
         }
 
         public void ResetAutoHideTimer()
         {
             if (!this.IsVisible || autoHideTimer == null) return;
             autoHideTimer.Stop();
-            autoHideTimer.Start();
+            if (autoHideSeconds > 0)
+            {
+                autoHideTimer.Start();
+            }
         }
 
         private Button MakeIconButton(string symbol, string tooltip)
@@ -1102,8 +1482,280 @@ namespace AgyOrb
             return tpl;
         }
 
+        private void OpenFilePicker()
+        {
+            Microsoft.Win32.OpenFileDialog dlg = new Microsoft.Win32.OpenFileDialog();
+            dlg.Title = "選擇要附加的圖片或檔案";
+            dlg.Multiselect = true;
+            dlg.Filter = "所有檔案 (*.*)|*.*|圖片 (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp";
+            bool? res = dlg.ShowDialog(this);
+            if (res == true && dlg.FileNames != null && dlg.FileNames.Length > 0)
+            {
+                foreach (string f in dlg.FileNames)
+                {
+                    if (!string.IsNullOrEmpty(f) && File.Exists(f))
+                    {
+                        pendingImagePaths.Add(f);
+                    }
+                }
+                RefreshAttachmentPreview();
+                ResetAutoHideTimer();
+                FocusInput();
+            }
+        }
+
+        private static bool HasAnyExistingFile(string[] paths)
+        {
+            foreach (string p in paths)
+            {
+                if (!string.IsNullOrEmpty(p) && File.Exists(p)) return true;
+            }
+            return false;
+        }
+
+        public void UpdateResizeGripSide(bool orbOnRight)
+        {
+            resizeOnLeft = orbOnRight;
+            if (resizeGrip == null || resizeGripGlyph == null) return;
+            if (orbOnRight)
+            {
+                resizeGrip.HorizontalAlignment = HorizontalAlignment.Left;
+                resizeGrip.Margin = new Thickness(3, 0, 0, 3);
+                resizeGrip.Cursor = Cursors.SizeNESW;
+                resizeGripGlyph.Text = "◣";
+                resizeGripGlyph.HorizontalAlignment = HorizontalAlignment.Left;
+            }
+            else
+            {
+                resizeGrip.HorizontalAlignment = HorizontalAlignment.Right;
+                resizeGrip.Margin = new Thickness(0, 0, 3, 3);
+                resizeGrip.Cursor = Cursors.SizeNWSE;
+                resizeGripGlyph.Text = "◢";
+                resizeGripGlyph.HorizontalAlignment = HorizontalAlignment.Right;
+            }
+        }
+
+        private static bool IsSupportedImageFile(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            string ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+            return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp";
+        }
+
+        private static bool HasAnySupportedImage(string[] paths)
+        {
+            foreach (string p in paths)
+            {
+                if (IsSupportedImageFile(p)) return true;
+            }
+            return false;
+        }
+
+        private static string GetMimeTypeForPath(string path)
+        {
+            string ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+            if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+            if (ext == ".png") return "image/png";
+            if (ext == ".webp") return "image/webp";
+            if (ext == ".gif") return "image/gif";
+            if (ext == ".bmp") return "image/bmp";
+            if (ext == ".pdf") return "application/pdf";
+            if (ext == ".txt" || ext == ".log") return "text/plain";
+            if (ext == ".md") return "text/markdown";
+            if (ext == ".json") return "application/json";
+            if (ext == ".csv") return "text/csv";
+            if (ext == ".zip") return "application/zip";
+            if (ext == ".docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            if (ext == ".xlsx") return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            if (ext == ".pptx") return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            return "application/octet-stream";
+        }
+
+        private string SaveClipboardBitmap(BitmapSource bmp)
+        {
+            string uploadDir = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "uploads");
+            if (!Directory.Exists(uploadDir)) Directory.CreateDirectory(uploadDir);
+            string filePath = System.IO.Path.Combine(uploadDir, "paste_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png");
+            PngBitmapEncoder encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bmp));
+            using (FileStream fs = new FileStream(filePath, FileMode.Create, FileAccess.Write))
+            {
+                encoder.Save(fs);
+            }
+            return filePath;
+        }
+
+        private bool TryPasteImagesFromClipboard()
+        {
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                try
+                {
+                    if (Clipboard.ContainsImage())
+                    {
+                        BitmapSource img = Clipboard.GetImage();
+                        if (img != null)
+                        {
+                            string saved = SaveClipboardBitmap(img);
+                            pendingImagePaths.Add(saved);
+                            RefreshAttachmentPreview();
+                            ResetAutoHideTimer();
+                            return true;
+                        }
+                    }
+                    else if (Clipboard.ContainsFileDropList())
+                    {
+                        System.Collections.Specialized.StringCollection list = Clipboard.GetFileDropList();
+                        bool added = false;
+                        foreach (string f in list)
+                        {
+                            if (IsSupportedImageFile(f))
+                            {
+                                pendingImagePaths.Add(f);
+                                added = true;
+                            }
+                        }
+                        if (added)
+                        {
+                            RefreshAttachmentPreview();
+                            ResetAutoHideTimer();
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                catch
+                {
+                    System.Threading.Thread.Sleep(30);
+                }
+            }
+            return false;
+        }
+
+        private void RefreshAttachmentPreview()
+        {
+            attachmentPanel.Children.Clear();
+            if (pendingImagePaths.Count == 0)
+            {
+                attachmentBar.Visibility = Visibility.Collapsed;
+                return;
+            }
+            for (int i = 0; i < pendingImagePaths.Count; i++)
+            {
+                string imgPath = pendingImagePaths[i];
+                int idx = i;
+
+                Border chip = new Border
+                {
+                    Margin = new Thickness(0, 0, 6, 4),
+                    Padding = new Thickness(4),
+                    CornerRadius = new CornerRadius(8),
+                    Background = new SolidColorBrush(Color.FromArgb(190, 48, 36, 86)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(120, 196, 181, 253)),
+                    BorderThickness = new Thickness(1),
+                    ToolTip = imgPath
+                };
+
+                Grid g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                if (IsSupportedImageFile(imgPath))
+                {
+                    try
+                    {
+                        BitmapImage thumb = new BitmapImage();
+                        thumb.BeginInit();
+                        thumb.UriSource = new Uri(imgPath, UriKind.Absolute);
+                        thumb.DecodePixelWidth = 72;
+                        thumb.CacheOption = BitmapCacheOption.OnLoad;
+                        thumb.EndInit();
+                        thumb.Freeze();
+
+                        Image imgEl = new Image
+                        {
+                            Source = thumb,
+                            Width = 34,
+                            Height = 34,
+                            Stretch = Stretch.UniformToFill,
+                            Margin = new Thickness(0, 0, 6, 0)
+                        };
+                        Grid.SetColumn(imgEl, 0);
+                        g.Children.Add(imgEl);
+                    }
+                    catch { }
+                }
+                else
+                {
+                    TextBlock fileIcon = new TextBlock
+                    {
+                        Text = "📄",
+                        FontSize = 15,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(2, 0, 5, 0)
+                    };
+                    Grid.SetColumn(fileIcon, 0);
+                    g.Children.Add(fileIcon);
+                }
+
+                string fname = System.IO.Path.GetFileName(imgPath);
+                if (fname.Length > 14) fname = fname.Substring(0, 11) + "…";
+                TextBlock lbl = new TextBlock
+                {
+                    Text = fname,
+                    Foreground = new SolidColorBrush(Color.FromRgb(233, 213, 255)),
+                    FontSize = 10.5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 5, 0)
+                };
+                Grid.SetColumn(lbl, 1);
+                g.Children.Add(lbl);
+
+                Button rm = new Button
+                {
+                    Content = "×",
+                    Width = 18,
+                    Height = 18,
+                    Padding = new Thickness(0),
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(Color.FromRgb(245, 240, 255)),
+                    Background = new SolidColorBrush(Color.FromArgb(140, 225, 29, 72)),
+                    BorderThickness = new Thickness(0),
+                    Cursor = Cursors.Hand,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Template = MakeRoundedButtonTemplate(9),
+                    ToolTip = "移除圖片"
+                };
+                rm.Click += (s, e) =>
+                {
+                    if (idx >= 0 && idx < pendingImagePaths.Count)
+                    {
+                        pendingImagePaths.RemoveAt(idx);
+                        RefreshAttachmentPreview();
+                        ResetAutoHideTimer();
+                    }
+                };
+                Grid.SetColumn(rm, 2);
+                g.Children.Add(rm);
+
+                chip.Child = g;
+                attachmentPanel.Children.Add(chip);
+            }
+            attachmentBar.Visibility = Visibility.Visible;
+        }
+
         private void InputBox_PreviewKeyDown(object sender, KeyEventArgs e)
         {
+            UpdateImePosition();
+            if (e.Key == Key.V && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+            {
+                if (TryPasteImagesFromClipboard())
+                {
+                    e.Handled = true;
+                    return;
+                }
+            }
             if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
             {
                 e.Handled = true;
@@ -1115,14 +1767,35 @@ namespace AgyOrb
         {
             if (isSending) return;
             string text = inputBox.Text.Trim();
-            if (string.IsNullOrEmpty(text)) return;
+            if (string.IsNullOrEmpty(text) && pendingImagePaths.Count == 0) return;
+
+            List<string> sentImages = new List<string>(pendingImagePaths);
+            StringBuilder payload = new StringBuilder();
+            if (!string.IsNullOrEmpty(text))
+            {
+                payload.Append(text);
+            }
+            for (int i = 0; i < sentImages.Count; i++)
+            {
+                if (payload.Length > 0) payload.Append("\n");
+                payload.Append("[Attachment: ");
+                payload.Append(GetMimeTypeForPath(sentImages[i]));
+                payload.Append(" (");
+                payload.Append(sentImages[i]);
+                payload.Append(")]");
+            }
+            string finalText = payload.ToString();
+
             isSending = true;
             sendBtn.IsEnabled = false;
             sendBtn.Content = "…";
             inputBox.Clear();
+            pendingImagePaths.Clear();
+            RefreshAttachmentPreview();
+
             Task.Factory.StartNew(() =>
             {
-                bool ok = ownerOrb.SendMessage(text);
+                bool ok = ownerOrb.SendMessage(finalText);
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     isSending = false;
@@ -1131,6 +1804,11 @@ namespace AgyOrb
                     if (!ok)
                     {
                         inputBox.Text = text;
+                        if (sentImages.Count > 0)
+                        {
+                            pendingImagePaths.AddRange(sentImages);
+                            RefreshAttachmentPreview();
+                        }
                         statusLabel.Text = "發送失敗，請確認 Antigravity 已啟動";
                         statusDot.Fill = new SolidColorBrush(Color.FromRgb(244, 63, 94));
                     }
@@ -1284,8 +1962,13 @@ namespace AgyOrb
 
         public void FocusInput()
         {
+            if (this.IsVisible && !this.IsActive)
+            {
+                this.Activate();
+            }
             inputBox.Focus();
             Keyboard.Focus(inputBox);
+            UpdateImePosition();
         }
 
         private bool HasLocalSenseVoice(out string exePath, out string modelPath, out string tokensPath)
@@ -1318,7 +2001,7 @@ namespace AgyOrb
             string exePath, modelPath, tokensPath;
             if (!HasLocalSenseVoice(out exePath, out modelPath, out tokensPath))
             {
-                NativeMethods.LogOrb("[Voice] Local SenseVoice files missing (place under voice\\), falling back to Win+H"); statusLabel.Text = "未找到離線模型，改用 Win+H";
+                NativeMethods.LogOrb("[Voice] Local SenseVoice files missing (place under voice\\), falling back to Win+H"); statusLabel.Text = NativeMethods.Tr("未找到離線模型，改用 Win+H", "未找到离线模型，改用 Win+H", "Offline model missing, using Win+H");
                 Task.Factory.StartNew(() =>
                 {
                     System.Threading.Thread.Sleep(80);
@@ -1349,17 +2032,17 @@ namespace AgyOrb
                         NativeMethods.PlayBeep(330, 90);
                         ResetMicButton();
                         statusLabel.Text = "麥克風啟動失敗";
-                        if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("⚠ 麥克風啟動失敗", Color.FromRgb(244, 63, 94), 1500);
+                        if (fromGlobalHotkey) ownerOrb.UpdateVoicePill(NativeMethods.Tr("⚠ 麥克風啟動失敗", "⚠ 麦克风启动失败", "⚠ Mic start failed"), Color.FromRgb(244, 63, 94), ownerOrb.VoicePillHoldMs);
                         ownerOrb.OnVoiceFinished();
                         return;
                     }
                     isRecordingVoice = true;
                     micBtn.Content = "■";
                     micBtn.Background = new SolidColorBrush(Color.FromArgb(230, 225, 29, 72));
-                    micBtn.ToolTip = "停止錄音並轉文字 (F9 / F10)";
-                    statusLabel.Text = "錄音中… (再按停止)";
+                    micBtn.ToolTip = NativeMethods.Tr("停止錄音並轉文字 (F9 / F10)", "停止录音并转文字 (F9 / F10)", "Stop recording & transcribe (F9 / F10)");
+                    statusLabel.Text = NativeMethods.Tr("錄音中… (再按停止)", "录音中… (再按停止)", "Recording… (press again to stop)");
                     statusDot.Fill = new SolidColorBrush(Color.FromRgb(244, 63, 94));
-                    if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("🎙 錄音中…", Color.FromRgb(244, 63, 94), 0);
+                    if (fromGlobalHotkey) ownerOrb.UpdateVoicePill(NativeMethods.Tr("🎙 錄音中…", "🎙 录音中…", "🎙 Recording…"), Color.FromRgb(244, 63, 94), 0);
                     NativeMethods.PlayBeep(880, 70);
                 }
                 catch (Exception ex)
@@ -1368,7 +2051,7 @@ namespace AgyOrb
                     NativeMethods.PlayBeep(330, 90);
                     isRecordingVoice = false;
                     ResetMicButton();
-                    if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("⚠ 麥克風啟動失敗", Color.FromRgb(244, 63, 94), 1500);
+                    if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("⚠ 麥克風啟動失敗", Color.FromRgb(244, 63, 94), ownerOrb.VoicePillHoldMs);
                     ownerOrb.OnVoiceFinished();
                 }
                 return;
@@ -1400,7 +2083,7 @@ namespace AgyOrb
                     ResetMicButton();
                     statusLabel.Text = "錄音儲存失敗";
                     statusDot.Fill = new SolidColorBrush(Color.FromRgb(244, 63, 94));
-                    if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("⚠ 錄音儲存失敗", Color.FromRgb(244, 63, 94), 1500);
+                    if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("⚠ 錄音儲存失敗", Color.FromRgb(244, 63, 94), ownerOrb.VoicePillHoldMs);
                     ownerOrb.OnVoiceFinished();
                     return;
                 }
@@ -1413,7 +2096,7 @@ namespace AgyOrb
                 ResetMicButton();
                 statusLabel.Text = "錄音儲存失敗";
                 statusDot.Fill = new SolidColorBrush(Color.FromRgb(244, 63, 94));
-                if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("⚠ 錄音儲存失敗", Color.FromRgb(244, 63, 94), 1500);
+                if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("⚠ 錄音儲存失敗", Color.FromRgb(244, 63, 94), ownerOrb.VoicePillHoldMs);
                 ownerOrb.OnVoiceFinished();
                 return;
             }
@@ -1422,9 +2105,9 @@ namespace AgyOrb
             isTranscribingVoice = true;
             micBtn.Content = "…";
             micBtn.IsEnabled = false;
-            statusLabel.Text = "本機辨識中…";
+            statusLabel.Text = NativeMethods.Tr("本機辨識中…", "本地识别中…", "Transcribing…");
             statusDot.Fill = new SolidColorBrush(Color.FromRgb(251, 191, 36));
-            if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("⏳ 辨識中…", Color.FromRgb(251, 191, 36), 0);
+            if (fromGlobalHotkey) ownerOrb.UpdateVoicePill(NativeMethods.Tr("⏳ 辨識中…", "⏳ 识别中…", "⏳ Transcribing…"), Color.FromRgb(251, 191, 36), 0);
             NativeMethods.PlayBeep(620, 60);
 
             Task.Factory.StartNew(() =>
@@ -1518,8 +2201,8 @@ namespace AgyOrb
                             IntPtr targetHwnd = ownerOrb.GetExternalPasteTargetHwnd();
                             string preview = recognized.Length > 18 ? (recognized.Substring(0, 18) + "…") : recognized;
                             string textToType = recognized;
-                            statusLabel.Text = "已輸入：" + preview;
-                            if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("✓ 已輸入", Color.FromRgb(52, 211, 153), 1300);
+                            statusLabel.Text = NativeMethods.Tr("已輸入：", "已输入：", "Typed: ") + preview;
+                            if (fromGlobalHotkey) ownerOrb.UpdateVoicePill(NativeMethods.Tr("✓ 已輸入", "✓ 已输入", "✓ Typed"), Color.FromRgb(52, 211, 153), ownerOrb.VoicePillHoldMs);
 
                             Task.Factory.StartNew(() =>
                             {
@@ -1555,8 +2238,8 @@ namespace AgyOrb
                     else
                     {
                         NativeMethods.PlayBeep(330, 90);
-                        statusLabel.Text = "未辨識到語音";
-                        if (fromGlobalHotkey) ownerOrb.UpdateVoicePill("未辨識到語音", Color.FromRgb(148, 163, 184), 1500);
+                        statusLabel.Text = NativeMethods.Tr("未辨識到語音", "未识别到语音", "No speech detected");
+                        if (fromGlobalHotkey) ownerOrb.UpdateVoicePill(NativeMethods.Tr("未辨識到語音", "未识别到语音", "No speech detected"), Color.FromRgb(148, 163, 184), ownerOrb.VoicePillHoldMs);
                     }
                     ResetAutoHideTimer();
                     ownerOrb.OnVoiceFinished();
@@ -2063,11 +2746,506 @@ namespace AgyOrb
         }
     }
 
+    public class EdgeSnapHintWindow : Window
+    {
+        private readonly Border bar;
+        private DockEdge currentEdge = DockEdge.None;
+
+        public EdgeSnapHintWindow()
+        {
+            this.WindowStyle = WindowStyle.None;
+            this.AllowsTransparency = true;
+            this.Background = Brushes.Transparent;
+            this.Topmost = true;
+            this.ShowInTaskbar = false;
+            this.ShowActivated = false;
+            this.Focusable = false;
+            this.IsHitTestVisible = false;
+            this.ResizeMode = ResizeMode.NoResize;
+            this.Opacity = 0.0;
+
+            bar = new Border
+            {
+                CornerRadius = new CornerRadius(3),
+                Background = new LinearGradientBrush(
+                    new GradientStopCollection
+                    {
+                        new GradientStop(Color.FromRgb(167, 139, 250), 0.0),
+                        new GradientStop(Color.FromRgb(244, 114, 182), 0.5),
+                        new GradientStop(Color.FromRgb(251, 191, 36), 1.0)
+                    },
+                    new Point(0, 0), new Point(1, 1)),
+                Effect = new DropShadowEffect
+                {
+                    Color = Color.FromRgb(236, 72, 153),
+                    BlurRadius = 14,
+                    ShadowDepth = 0,
+                    Opacity = 0.9
+                }
+            };
+
+            this.Content = bar;
+            this.SourceInitialized += (s, e) =>
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                int exStyle = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
+                NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE, exStyle | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE);
+            };
+        }
+
+        public void ShowHint(bool isTop, bool isRight, Rect orbRect, Rect work)
+        {
+            DockEdge edge = isTop ? DockEdge.Top : (isRight ? DockEdge.Right : DockEdge.Left);
+            const double pad = 12.0;
+            if (isTop)
+            {
+                this.Width = 120 + pad * 2;
+                this.Height = 6 + pad * 2;
+                bar.Width = 120;
+                bar.Height = 6;
+                double cx = orbRect.Left + orbRect.Width / 2.0;
+                double left = cx - this.Width / 2.0;
+                if (left < work.Left + 4) left = work.Left + 4;
+                if (left + this.Width > work.Right - 4) left = work.Right - this.Width - 4;
+                this.Left = left;
+                this.Top = work.Top - pad + 2;
+            }
+            else
+            {
+                this.Width = 6 + pad * 2;
+                this.Height = 120 + pad * 2;
+                bar.Width = 6;
+                bar.Height = 120;
+                double cy = orbRect.Top + orbRect.Height / 2.0;
+                double top = cy - this.Height / 2.0;
+                if (top < work.Top + 4) top = work.Top + 4;
+                if (top + this.Height > work.Bottom - 4) top = work.Bottom - this.Height - 4;
+                this.Left = isRight ? (work.Right - this.Width + pad - 2) : (work.Left - pad + 2);
+                this.Top = top;
+            }
+
+            bool wasHidden = !this.IsVisible || currentEdge != edge;
+            currentEdge = edge;
+            if (!this.IsVisible)
+            {
+                this.Show();
+            }
+            try
+            {
+                IntPtr h = new WindowInteropHelper(this).Handle;
+                if (h != IntPtr.Zero)
+                {
+                    NativeMethods.SetWindowPos(h, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                }
+            }
+            catch { }
+
+            if (wasHidden)
+            {
+                DoubleAnimation fadeIn = new DoubleAnimation(this.Opacity, 0.95, TimeSpan.FromMilliseconds(120))
+                {
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                };
+                this.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+            }
+        }
+
+        public void HideHint()
+        {
+            if (currentEdge == DockEdge.None && !this.IsVisible) return;
+            currentEdge = DockEdge.None;
+            DoubleAnimation fadeOut = new DoubleAnimation(this.Opacity, 0.0, TimeSpan.FromMilliseconds(120));
+            fadeOut.Completed += (s, e) =>
+            {
+                if (currentEdge == DockEdge.None) this.Hide();
+            };
+            this.BeginAnimation(UIElement.OpacityProperty, fadeOut);
+        }
+
+        private enum DockEdge
+        {
+            None,
+            Left,
+            Right,
+            Top
+        }
+    }
+
+    public class SettingsWindow : Window
+    {
+        private readonly OrbWindow ownerOrb;
+        private readonly CheckBox chkAutoHideEdge;
+        private readonly TextBox txtPeekOffset;
+        private readonly TextBox txtSnapThreshold;
+        private readonly TextBox txtUndockThreshold;
+        private readonly TextBox txtEdgeHideDelay;
+        private readonly TextBox txtIdleAutoDock;
+        private readonly TextBox txtTuckCooldown;
+        private readonly TextBox txtPeekDelay;
+        private readonly TextBox txtPanelAutoHide;
+        private readonly TextBox txtPanelWidth;
+        private readonly TextBox txtPanelHeight;
+        private readonly CheckBox chkEnableF9;
+        private readonly CheckBox chkEnableF10;
+        private readonly CheckBox chkTraditional;
+        private readonly TextBox txtPillHold;
+        private readonly ComboBox cmbLanguage;
+
+        public SettingsWindow(OrbWindow orb, OrbConfig current)
+        {
+            this.ownerOrb = orb;
+            this.Title = NativeMethods.Tr("Agy Orb · 參數設定", "Agy Orb · 参数设置", "Agy Orb · Settings");
+            this.Width = 430;
+            this.Height = 650;
+            this.WindowStyle = WindowStyle.None;
+            this.AllowsTransparency = true;
+            this.Background = Brushes.Transparent;
+            this.Topmost = true;
+            this.ShowInTaskbar = false;
+            this.ResizeMode = ResizeMode.NoResize;
+            this.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+            Border outer = new Border
+            {
+                Margin = new Thickness(12),
+                CornerRadius = new CornerRadius(18),
+                Background = new SolidColorBrush(Color.FromArgb(246, 18, 15, 34)),
+                BorderThickness = new Thickness(1.5),
+                BorderBrush = new LinearGradientBrush(
+                    new GradientStopCollection
+                    {
+                        new GradientStop(Color.FromArgb(220, 167, 139, 250), 0.0),
+                        new GradientStop(Color.FromArgb(195, 244, 114, 182), 0.55),
+                        new GradientStop(Color.FromArgb(195, 251, 191, 36), 1.0)
+                    },
+                    new Point(0, 0), new Point(1, 1)),
+                Effect = new DropShadowEffect
+                {
+                    Color = Color.FromRgb(90, 50, 180),
+                    BlurRadius = 20,
+                    ShadowDepth = 0,
+                    Opacity = 0.65
+                }
+            };
+
+            Grid root = new Grid();
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(48) });
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(56) });
+
+            Border header = new Border
+            {
+                CornerRadius = new CornerRadius(17, 17, 0, 0),
+                Background = new SolidColorBrush(Color.FromArgb(120, 42, 30, 76)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(65, 196, 181, 253)),
+                BorderThickness = new Thickness(0, 0, 0, 1)
+            };
+            header.MouseLeftButtonDown += (s, e) =>
+            {
+                if (e.ButtonState == MouseButtonState.Pressed) this.DragMove();
+            };
+            Grid hGrid = new Grid { Margin = new Thickness(16, 0, 12, 0) };
+            hGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            TextBlock hTitle = new TextBlock
+            {
+                Text = NativeMethods.Tr("⚙ 懸浮球參數設定", "⚙ 悬浮球参数设置", "⚙ Orb Settings"),
+                Foreground = new SolidColorBrush(Color.FromRgb(245, 240, 255)),
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                FontFamily = new FontFamily("Microsoft JhengHei UI"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Button closeBtn = MakeButton("×", 26, 26, Color.FromArgb(60, 255, 255, 255), Color.FromRgb(221, 214, 254), 13);
+            closeBtn.Click += (s, e) => this.Close();
+            Grid.SetColumn(closeBtn, 1);
+            hGrid.Children.Add(hTitle);
+            hGrid.Children.Add(closeBtn);
+            header.Child = hGrid;
+            Grid.SetRow(header, 0);
+            root.Children.Add(header);
+
+            ScrollViewer scroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Margin = new Thickness(14, 10, 10, 6)
+            };
+            StackPanel body = new StackPanel();
+
+            body.Children.Add(MakeSectionTitle(NativeMethods.Tr("介面語言 / Language", "界面语言 / Language", "Language / 語言")));
+            Grid langRow = new Grid { Margin = new Thickness(4, 2, 4, 6) };
+            langRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            langRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(132) });
+            langRow.Children.Add(new TextBlock
+            {
+                Text = NativeMethods.Tr("顯示語言", "显示语言", "Display Language"),
+                Foreground = new SolidColorBrush(Color.FromRgb(237, 233, 254)),
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                FontFamily = new FontFamily("Microsoft JhengHei UI")
+            });
+            cmbLanguage = new ComboBox
+            {
+                Height = 26,
+                FontSize = 12,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            cmbLanguage.Items.Add(new ComboBoxItem { Content = "繁體中文", Tag = "zh-Hant" });
+            cmbLanguage.Items.Add(new ComboBoxItem { Content = "简体中文", Tag = "zh-Hans" });
+            cmbLanguage.Items.Add(new ComboBoxItem { Content = "English", Tag = "en" });
+            string curLang = string.IsNullOrEmpty(current.uiLanguage) ? NativeMethods.CurrentLanguage : current.uiLanguage;
+            cmbLanguage.SelectedIndex = (curLang == "zh-Hans") ? 1 : (curLang == "en" ? 2 : 0);
+            Grid.SetColumn(cmbLanguage, 1);
+            langRow.Children.Add(cmbLanguage);
+            body.Children.Add(langRow);
+
+            body.Children.Add(MakeSectionTitle(NativeMethods.Tr("靠邊磁吸與隱藏", "靠边磁吸与隐藏", "Edge Snap & Auto-Hide")));
+            chkAutoHideEdge = MakeCheck(NativeMethods.Tr("啟用靠邊自動半露隱藏", "启用靠边自动半露隐藏", "Enable auto half-hide at edges"), current.autoHideEdge);
+            body.Children.Add(chkAutoHideEdge);
+            body.Children.Add(MakeRow(NativeMethods.Tr("靠邊隱藏偏移 (px)", "靠边隐藏偏移 (px)", "Edge peek offset (px)"), NativeMethods.Tr("10 ~ 104（預設 52 半露）", "10 ~ 104（默认 52 半露）", "10 ~ 104 (default 52 = half)"), out txtPeekOffset, current.edgePeekOffset.ToString("0.#")));
+            body.Children.Add(MakeRow(NativeMethods.Tr("磁吸感應距離 (px)", "磁吸感应距离 (px)", "Snap threshold (px)"), NativeMethods.Tr("10 ~ 150（預設 56）", "10 ~ 150（默认 56）", "10 ~ 150 (default 56)"), out txtSnapThreshold, current.dockSnapThreshold.ToString("0.#")));
+            body.Children.Add(MakeRow(NativeMethods.Tr("拖離解除距離 (px)", "拖离解除距离 (px)", "Undock threshold (px)"), NativeMethods.Tr("20 ~ 200（預設 72）", "20 ~ 200（默认 72）", "20 ~ 200 (default 72)"), out txtUndockThreshold, current.undockThreshold.ToString("0.#")));
+            body.Children.Add(MakeRow(NativeMethods.Tr("滑鼠離開縮回延遲 (ms)", "鼠标离开缩回延迟 (ms)", "Hide delay after leave (ms)"), NativeMethods.Tr("0 ~ 5000（預設 400）", "0 ~ 5000（默认 400）", "0 ~ 5000 (default 400)"), out txtEdgeHideDelay, current.edgeHideDelayMs.ToString()));
+            body.Children.Add(MakeRow(NativeMethods.Tr("中間閒置飛邊秒數 (s)", "中间闲置飞边秒数 (s)", "Idle auto-dock seconds (s)"), NativeMethods.Tr("0 = 關閉，0 ~ 120（預設 6）", "0 = 关闭，0 ~ 120（默认 6）", "0 = off, 0 ~ 120 (default 6)"), out txtIdleAutoDock, current.idleAutoDockSeconds.ToString()));
+            body.Children.Add(MakeRow(NativeMethods.Tr("放手停靠防彈冷卻 (ms)", "松手停靠防弹冷却 (ms)", "Post-tuck cooldown (ms)"), NativeMethods.Tr("0 ~ 3000（預設 650）", "0 ~ 3000（默认 650）", "0 ~ 3000 (default 650)"), out txtTuckCooldown, current.tuckCooldownMs.ToString()));
+            body.Children.Add(MakeRow(NativeMethods.Tr("滑鼠停留彈出延遲 (ms)", "鼠标停留弹出延迟 (ms)", "Hover dwell to peek (ms)"), NativeMethods.Tr("0 ~ 2000（預設 200）", "0 ~ 2000（默认 200）", "0 ~ 2000 (default 200)"), out txtPeekDelay, current.peekHoverDelayMs.ToString()));
+
+            body.Children.Add(MakeSectionTitle(NativeMethods.Tr("對話浮動窗", "对话浮动窗", "Chat Panel")));
+            body.Children.Add(MakeRow(NativeMethods.Tr("閒置自動隱藏秒數 (s)", "闲置自动隐藏秒数 (s)", "Panel auto-hide seconds (s)"), NativeMethods.Tr("0 = 永不隱藏，0 ~ 600（預設 20）", "0 = 永不隐藏，0 ~ 600（默认 20）", "0 = never, 0 ~ 600 (default 20)"), out txtPanelAutoHide, current.panelAutoHideSeconds.ToString()));
+            body.Children.Add(MakeRow(NativeMethods.Tr("對話窗寬度 (px)", "对话窗宽度 (px)", "Panel width (px)"), NativeMethods.Tr("300 ~ 960（預設 396）", "300 ~ 960（默认 396）", "300 ~ 960 (default 396)"), out txtPanelWidth, (current.panelWidth >= 300 ? current.panelWidth : 396).ToString("0")));
+            body.Children.Add(MakeRow(NativeMethods.Tr("對話窗高度 (px)", "对话窗高度 (px)", "Panel height (px)"), NativeMethods.Tr("360 ~ 1080（預設 540）", "360 ~ 1080（默认 540）", "360 ~ 1080 (default 540)"), out txtPanelHeight, (current.panelHeight >= 360 ? current.panelHeight : 540).ToString("0")));
+
+            body.Children.Add(MakeSectionTitle(NativeMethods.Tr("語音與熱鍵", "语音与热键", "Voice & Hotkeys")));
+            chkEnableF9 = MakeCheck(NativeMethods.Tr("啟用 F9 全域純語音輸入（迷你膠囊）", "启用 F9 全局纯语音输入（迷你胶囊）", "Enable F9 voice-only hotkey (mini pill)"), current.enableF9);
+            body.Children.Add(chkEnableF9);
+            chkEnableF10 = MakeCheck(NativeMethods.Tr("啟用 F10 喚出對話窗並語音輸入", "启用 F10 唤出对话窗并语音输入", "Enable F10 summon panel + voice"), current.enableF10);
+            body.Children.Add(chkEnableF10);
+            chkTraditional = MakeCheck(NativeMethods.Tr("語音辨識輸出繁體中文（取消＝簡體）", "语音识别输出繁体中文（取消＝简体）", "Voice output Traditional Chinese (off = Simplified)"), current.voiceScript != "simplified");
+            body.Children.Add(chkTraditional);
+            body.Children.Add(MakeRow(NativeMethods.Tr("F9 膠囊完成保留 (ms)", "F9 胶囊完成保留 (ms)", "F9 pill hold duration (ms)"), NativeMethods.Tr("300 ~ 5000（預設 1400）", "300 ~ 5000（默认 1400）", "300 ~ 5000 (default 1400)"), out txtPillHold, current.voicePillHoldMs.ToString()));
+
+            scroll.Content = body;
+            Grid.SetRow(scroll, 1);
+            root.Children.Add(scroll);
+
+            Border footer = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(80, 32, 24, 58)),
+                CornerRadius = new CornerRadius(0, 0, 17, 17),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(55, 196, 181, 253)),
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(14, 0, 14, 0)
+            };
+            Grid fGrid = new Grid();
+            fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Button resetBtn = MakeButton(NativeMethods.Tr("恢復預設值", "恢复默认值", "Defaults"), 96, 30, Color.FromArgb(90, 76, 56, 128), Color.FromRgb(233, 213, 255), 11.5);
+            resetBtn.Click += (s, e) => FillDefaults();
+            Grid.SetColumn(resetBtn, 0);
+
+            Button cancelBtn = MakeButton(NativeMethods.Tr("取消", "取消", "Cancel"), 68, 30, Color.FromArgb(70, 255, 255, 255), Color.FromRgb(221, 214, 254), 12);
+            cancelBtn.Margin = new Thickness(0, 0, 8, 0);
+            cancelBtn.Click += (s, e) => this.Close();
+            Grid.SetColumn(cancelBtn, 2);
+
+            Button saveBtn = MakeButton(NativeMethods.Tr("套用並儲存", "应用并保存", "Apply & Save"), 102, 30, Color.FromRgb(139, 92, 246), Colors.White, 12);
+            saveBtn.Background = new LinearGradientBrush(Color.FromRgb(139, 92, 246), Color.FromRgb(236, 72, 153), 0.0);
+            saveBtn.FontWeight = FontWeights.SemiBold;
+            saveBtn.Click += (s, e) => ApplyAndClose();
+            Grid.SetColumn(saveBtn, 3);
+
+            fGrid.Children.Add(resetBtn);
+            fGrid.Children.Add(cancelBtn);
+            fGrid.Children.Add(saveBtn);
+            footer.Child = fGrid;
+            Grid.SetRow(footer, 2);
+            root.Children.Add(footer);
+
+            outer.Child = root;
+            this.Content = outer;
+
+            this.PreviewKeyDown += (s, e) =>
+            {
+                if (e.Key == Key.Escape)
+                {
+                    this.Close();
+                    e.Handled = true;
+                }
+            };
+        }
+
+        private void FillDefaults()
+        {
+            chkAutoHideEdge.IsChecked = true;
+            txtPeekOffset.Text = "52";
+            txtSnapThreshold.Text = "56";
+            txtUndockThreshold.Text = "72";
+            txtEdgeHideDelay.Text = "400";
+            txtIdleAutoDock.Text = "6";
+            txtTuckCooldown.Text = "650";
+            txtPeekDelay.Text = "200";
+            txtPanelAutoHide.Text = "20";
+            txtPanelWidth.Text = "396";
+            txtPanelHeight.Text = "540";
+            chkEnableF9.IsChecked = true;
+            chkEnableF10.IsChecked = true;
+            chkTraditional.IsChecked = true;
+            txtPillHold.Text = "1400";
+        }
+
+        private static double ParseDouble(string s, double fallback, double min, double max)
+        {
+            double v;
+            if (!double.TryParse((s ?? "").Trim(), out v) || double.IsNaN(v) || double.IsInfinity(v)) v = fallback;
+            return Math.Max(min, Math.Min(max, v));
+        }
+
+        private static int ParseInt(string s, int fallback, int min, int max)
+        {
+            int v;
+            if (!int.TryParse((s ?? "").Trim(), out v)) v = fallback;
+            return Math.Max(min, Math.Min(max, v));
+        }
+
+        private void ApplyAndClose()
+        {
+            OrbConfig next = new OrbConfig();
+            next.autoHideEdge = chkAutoHideEdge.IsChecked == true;
+            next.edgePeekOffset = ParseDouble(txtPeekOffset.Text, 52.0, 10.0, 104.0);
+            next.dockSnapThreshold = ParseDouble(txtSnapThreshold.Text, 56.0, 10.0, 150.0);
+            next.undockThreshold = ParseDouble(txtUndockThreshold.Text, 72.0, 20.0, 200.0);
+            if (next.undockThreshold < next.dockSnapThreshold)
+            {
+                next.undockThreshold = next.dockSnapThreshold;
+            }
+            next.edgeHideDelayMs = ParseInt(txtEdgeHideDelay.Text, 400, 0, 5000);
+            next.idleAutoDockSeconds = ParseInt(txtIdleAutoDock.Text, 6, 0, 120);
+            next.tuckCooldownMs = ParseInt(txtTuckCooldown.Text, 650, 0, 3000);
+            next.peekHoverDelayMs = ParseInt(txtPeekDelay.Text, 200, 0, 2000);
+            next.panelAutoHideSeconds = ParseInt(txtPanelAutoHide.Text, 20, 0, 600);
+            next.panelWidth = ParseDouble(txtPanelWidth.Text, 396.0, 300.0, 960.0);
+            next.panelHeight = ParseDouble(txtPanelHeight.Text, 540.0, 360.0, 1080.0);
+            next.enableF9 = chkEnableF9.IsChecked == true;
+            next.enableF10 = chkEnableF10.IsChecked == true;
+            next.voiceScript = (chkTraditional.IsChecked == true) ? "traditional" : "simplified";
+            next.voicePillHoldMs = ParseInt(txtPillHold.Text, 1400, 300, 5000);
+            ComboBoxItem selLang = cmbLanguage.SelectedItem as ComboBoxItem;
+            next.uiLanguage = (selLang != null && selLang.Tag != null) ? selLang.Tag.ToString() : NativeMethods.CurrentLanguage;
+
+            ownerOrb.ApplySettings(next);
+            this.Close();
+        }
+
+        private static TextBlock MakeSectionTitle(string text)
+        {
+            return new TextBlock
+            {
+                Text = text,
+                Foreground = new SolidColorBrush(Color.FromRgb(196, 181, 253)),
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                FontFamily = new FontFamily("Microsoft JhengHei UI"),
+                Margin = new Thickness(2, 10, 0, 5)
+            };
+        }
+
+        private static CheckBox MakeCheck(string text, bool isChecked)
+        {
+            return new CheckBox
+            {
+                Content = text,
+                IsChecked = isChecked,
+                Foreground = new SolidColorBrush(Color.FromRgb(237, 233, 254)),
+                FontSize = 12,
+                FontFamily = new FontFamily("Microsoft JhengHei UI"),
+                Margin = new Thickness(4, 3, 4, 5),
+                Cursor = Cursors.Hand
+            };
+        }
+
+        private static Grid MakeRow(string labelText, string hintText, out TextBox box, string initial)
+        {
+            Grid g = new Grid { Margin = new Thickness(4, 2, 4, 5) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
+
+            StackPanel left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(new TextBlock
+            {
+                Text = labelText,
+                Foreground = new SolidColorBrush(Color.FromRgb(237, 233, 254)),
+                FontSize = 12,
+                FontFamily = new FontFamily("Microsoft JhengHei UI")
+            });
+            left.Children.Add(new TextBlock
+            {
+                Text = hintText,
+                Foreground = new SolidColorBrush(Color.FromRgb(148, 136, 188)),
+                FontSize = 10,
+                FontFamily = new FontFamily("Microsoft JhengHei UI")
+            });
+
+            box = new TextBox
+            {
+                Text = initial,
+                Height = 26,
+                Padding = new Thickness(6, 2, 6, 2),
+                Foreground = new SolidColorBrush(Color.FromRgb(245, 240, 255)),
+                Background = new SolidColorBrush(Color.FromArgb(190, 34, 27, 62)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(120, 167, 139, 250)),
+                BorderThickness = new Thickness(1),
+                CaretBrush = new SolidColorBrush(Color.FromRgb(244, 114, 182)),
+                FontSize = 12,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                HorizontalContentAlignment = HorizontalAlignment.Right
+            };
+            Grid.SetColumn(box, 1);
+
+            g.Children.Add(left);
+            g.Children.Add(box);
+            return g;
+        }
+
+        private static Button MakeButton(string content, double width, double height, Color bg, Color fg, double fontSize)
+        {
+            Button b = new Button
+            {
+                Content = content,
+                Width = width,
+                Height = height,
+                Background = new SolidColorBrush(bg),
+                Foreground = new SolidColorBrush(fg),
+                FontSize = fontSize,
+                FontFamily = new FontFamily("Microsoft JhengHei UI"),
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand
+            };
+            ControlTemplate tpl = new ControlTemplate(typeof(Button));
+            FrameworkElementFactory bd = new FrameworkElementFactory(typeof(Border));
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
+            bd.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent) });
+            FrameworkElementFactory cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+            bd.AppendChild(cp);
+            tpl.VisualTree = bd;
+            b.Template = tpl;
+            return b;
+        }
+    }
+
     public class OrbWindow : Window
     {
         private readonly SidecarClient client = new SidecarClient();
         private readonly ChatPanelWindow chatPanel;
         private readonly VoicePillWindow voicePill;
+        private readonly EdgeSnapHintWindow snapHint;
+        private SettingsWindow settingsWindow;
+        private bool magneticBoostActive = false;
         private readonly DispatcherTimer pollTimer;
         private readonly Ellipse statusDot;
         private readonly Ellipse glowRing;
@@ -2109,12 +3287,35 @@ namespace AgyOrb
             Top
         }
 
-        private const double DockSnapThreshold = 20.0;
-        private const double UndockThreshold = 28.0;
-        private const double EdgePeekOffset = 52.0;
+        private double dockSnapThreshold = 56.0;
+        private double undockThreshold = 72.0;
+        private double edgePeekOffset = 52.0;
+        private int edgeHideDelayMs = 400;
+        private int idleAutoDockSeconds = 6;
+        private int tuckCooldownMs = 650;
+        private int peekHoverDelayMs = 200;
+        private int panelAutoHideSeconds = 20;
+        private int voicePillHoldMs = 1400;
+        public int VoicePillHoldMs { get { return voicePillHoldMs; } }
+        private MenuItem menuAutoHide;
+        private MenuItem menuToggle;
+        private MenuItem menuNew;
+        private MenuItem menuVoice;
+        private MenuItem menuSummonVoice;
+        private MenuItem menuSettings;
+        private MenuItem menuLangRoot;
+        private MenuItem menuLangHant;
+        private MenuItem menuLangHans;
+        private MenuItem menuLangEn;
+        private MenuItem menuRight;
+        private MenuItem menuLeft;
+        private MenuItem menuTop;
+        private MenuItem menuExit;
+        private string uiLanguage = "zh-Hans";
         private const double EdgeOpenMargin = 4.0;
 
         private bool isDockedHidden = false;
+        private bool orbHiddenForPanel = false;
         private bool isMouseOverOrb = false;
         private IntPtr lastExternalForegroundHwnd = IntPtr.Zero;
         private DockEdge dockEdge = DockEdge.None;
@@ -2122,6 +3323,8 @@ namespace AgyOrb
         private double dockedTop = -1;
         private readonly DispatcherTimer hideTimer;
         private readonly DispatcherTimer autoDockIdleTimer;
+        private readonly DispatcherTimer peekDelayTimer;
+        private DateTime tuckCooldownUntilUtc = DateTime.MinValue;
         private readonly ScaleTransform orbScale;
         private readonly RotateTransform ringRotate;
 
@@ -2236,16 +3439,32 @@ namespace AgyOrb
                 isMouseOverOrb = true;
                 hideTimer.Stop();
                 autoDockIdleTimer.Stop();
-                if (isDockedHidden) PeekOutOrb();
+                if (isDockedHidden && DateTime.UtcNow >= tuckCooldownUntilUtc)
+                {
+                    peekDelayTimer.Stop();
+                    peekDelayTimer.Start();
+                }
             };
             canvas.MouseLeave += (s, e) =>
             {
                 isMouseOverOrb = false;
+                peekDelayTimer.Stop();
                 ScheduleEdgeHideOrAutoDock();
             };
 
+            peekDelayTimer = new DispatcherTimer();
+            peekDelayTimer.Interval = TimeSpan.FromMilliseconds(peekHoverDelayMs);
+            peekDelayTimer.Tick += (s, e) =>
+            {
+                peekDelayTimer.Stop();
+                if (isMouseOverOrb && isDockedHidden && !isDragging && DateTime.UtcNow >= tuckCooldownUntilUtc)
+                {
+                    PeekOutOrb();
+                }
+            };
+
             hideTimer = new DispatcherTimer();
-            hideTimer.Interval = TimeSpan.FromMilliseconds(400);
+            hideTimer.Interval = TimeSpan.FromMilliseconds(edgeHideDelayMs);
             hideTimer.Tick += (s, e) =>
             {
                 hideTimer.Stop();
@@ -2256,7 +3475,7 @@ namespace AgyOrb
             };
 
             autoDockIdleTimer = new DispatcherTimer();
-            autoDockIdleTimer.Interval = TimeSpan.FromSeconds(6);
+            autoDockIdleTimer.Interval = TimeSpan.FromSeconds(idleAutoDockSeconds > 0 ? idleAutoDockSeconds : 6);
             autoDockIdleTimer.Tick += (s, e) =>
             {
                 autoDockIdleTimer.Stop();
@@ -2280,14 +3499,14 @@ namespace AgyOrb
 
             // Context menu
             ContextMenu menu = new ContextMenu();
-            MenuItem mToggle = new MenuItem { Header = "開啟／收起對話窗" };
-            mToggle.Click += (s, e) => ToggleChat();
-            MenuItem mNew = new MenuItem { Header = "開啟新對話" };
-            mNew.Click += (s, e) => { RequestNewSession(); ShowChatNearOrb(); };
-            MenuItem mVoice = new MenuItem { Header = "純語音輸入 (F9)" };
-            mVoice.Click += (s, e) => TriggerVoiceFromHotkey();
-            MenuItem mSummonVoice = new MenuItem { Header = "召喚視窗＋語音 (F10)" };
-            mSummonVoice.Click += (s, e) => TriggerSummonVoiceFromHotkey();
+            menuToggle = new MenuItem { Header = "開啟／收起對話窗" };
+            menuToggle.Click += (s, e) => ToggleChat();
+            menuNew = new MenuItem { Header = "開啟新對話" };
+            menuNew.Click += (s, e) => { RequestNewSession(); ShowChatNearOrb(); };
+            menuVoice = new MenuItem { Header = "純語音輸入 (F9)" };
+            menuVoice.Click += (s, e) => TriggerVoiceFromHotkey();
+            menuSummonVoice = new MenuItem { Header = "召喚視窗＋語音 (F10)" };
+            menuSummonVoice.Click += (s, e) => TriggerSummonVoiceFromHotkey();
             menuScriptTrad = new MenuItem { Header = "語音輸出：繁體中文", IsCheckable = true, IsChecked = true };
             menuScriptTrad.Click += (s, e) => SetVoiceScript("traditional");
             menuScriptSimp = new MenuItem { Header = "語音輸出：簡體中文", IsCheckable = true, IsChecked = false };
@@ -2296,25 +3515,37 @@ namespace AgyOrb
             menuEnableF9.Click += (s, e) => SetHotkeyEnabled(true, menuEnableF9.IsChecked);
             menuEnableF10 = new MenuItem { Header = "啟用 F10 喚出對話窗語音", IsCheckable = true, IsChecked = enableF10 };
             menuEnableF10.Click += (s, e) => SetHotkeyEnabled(false, menuEnableF10.IsChecked);
-            MenuItem mAutoHide = new MenuItem { Header = "側邊自動收起", IsCheckable = true, IsChecked = autoHideEdge };
-            mAutoHide.Click += (s, e) =>
+            menuAutoHide = new MenuItem { Header = "側邊自動收起", IsCheckable = true, IsChecked = autoHideEdge };
+            menuAutoHide.Click += (s, e) =>
             {
-                autoHideEdge = mAutoHide.IsChecked;
+                autoHideEdge = menuAutoHide.IsChecked;
                 SavePosition();
                 if (!autoHideEdge && isDockedHidden) PeekOutOrb();
                 else if (autoHideEdge && dockEdge != DockEdge.None && !chatPanel.IsVisible && !chatPanel.IsVoiceBusy) TuckToEdge();
             };
-            MenuItem mRight = new MenuItem { Header = "貼靠螢幕右緣" };
-            mRight.Click += (s, e) => SnapToEdge(DockEdge.Right);
-            MenuItem mLeft = new MenuItem { Header = "貼靠螢幕左緣" };
-            mLeft.Click += (s, e) => SnapToEdge(DockEdge.Left);
-            MenuItem mTop = new MenuItem { Header = "貼靠螢幕頂緣" };
-            mTop.Click += (s, e) => SnapToEdge(DockEdge.Top);
-            MenuItem mExit = new MenuItem { Header = "退出懸浮球" };
-            mExit.Click += (s, e) => Application.Current.Shutdown();
-            menu.Items.Add(mToggle);
-            menu.Items.Add(mVoice);
-            menu.Items.Add(mSummonVoice);
+            menuLangRoot = new MenuItem { Header = "語言 / Language" };
+            menuLangHant = new MenuItem { Header = "繁體中文", IsCheckable = true, IsChecked = true };
+            menuLangHant.Click += (s, e) => SetUiLanguage("zh-Hant");
+            menuLangHans = new MenuItem { Header = "简体中文", IsCheckable = true, IsChecked = false };
+            menuLangHans.Click += (s, e) => SetUiLanguage("zh-Hans");
+            menuLangEn = new MenuItem { Header = "English", IsCheckable = true, IsChecked = false };
+            menuLangEn.Click += (s, e) => SetUiLanguage("en");
+            menuLangRoot.Items.Add(menuLangHant);
+            menuLangRoot.Items.Add(menuLangHans);
+            menuLangRoot.Items.Add(menuLangEn);
+            menuSettings = new MenuItem { Header = "⚙ 參數設定…" };
+            menuSettings.Click += (s, e) => OpenSettingsWindow();
+            menuRight = new MenuItem { Header = "貼靠螢幕右緣" };
+            menuRight.Click += (s, e) => SnapToEdge(DockEdge.Right);
+            menuLeft = new MenuItem { Header = "貼靠螢幕左緣" };
+            menuLeft.Click += (s, e) => SnapToEdge(DockEdge.Left);
+            menuTop = new MenuItem { Header = "貼靠螢幕頂緣" };
+            menuTop.Click += (s, e) => SnapToEdge(DockEdge.Top);
+            menuExit = new MenuItem { Header = "退出懸浮球" };
+            menuExit.Click += (s, e) => Application.Current.Shutdown();
+            menu.Items.Add(menuToggle);
+            menu.Items.Add(menuVoice);
+            menu.Items.Add(menuSummonVoice);
             menu.Items.Add(new Separator());
             menu.Items.Add(menuScriptTrad);
             menu.Items.Add(menuScriptSimp);
@@ -2322,14 +3553,16 @@ namespace AgyOrb
             menu.Items.Add(menuEnableF9);
             menu.Items.Add(menuEnableF10);
             menu.Items.Add(new Separator());
-            menu.Items.Add(mNew);
-            menu.Items.Add(mAutoHide);
+            menu.Items.Add(menuNew);
+            menu.Items.Add(menuAutoHide);
+            menu.Items.Add(menuLangRoot);
+            menu.Items.Add(menuSettings);
             menu.Items.Add(new Separator());
-            menu.Items.Add(mRight);
-            menu.Items.Add(mLeft);
-            menu.Items.Add(mTop);
+            menu.Items.Add(menuRight);
+            menu.Items.Add(menuLeft);
+            menu.Items.Add(menuTop);
             menu.Items.Add(new Separator());
-            menu.Items.Add(mExit);
+            menu.Items.Add(menuExit);
             canvas.ContextMenu = menu;
 
             this.Content = canvas;
@@ -2337,6 +3570,13 @@ namespace AgyOrb
             RestorePosition();
 
             chatPanel = new ChatPanelWindow(this, avatarSource);
+            chatPanel.IsVisibleChanged += (s, e) =>
+            {
+                if (!chatPanel.IsVisible)
+                {
+                    OnChatPanelHidden();
+                }
+            };
             if (savedPanelWidth >= chatPanel.MinWidth && savedPanelHeight >= chatPanel.MinHeight)
             {
                 chatPanel.Width = Math.Min(chatPanel.MaxWidth, savedPanelWidth);
@@ -2344,14 +3584,22 @@ namespace AgyOrb
             }
             chatPanel.UpdateModelLabel(selectedModel);
             chatPanel.UpdateScriptLabel(voiceScript);
+            chatPanel.ApplyAutoHideSeconds(panelAutoHideSeconds);
+            ApplyLanguageToUi();
+            hideTimer.Interval = TimeSpan.FromMilliseconds(edgeHideDelayMs);
+            peekDelayTimer.Interval = TimeSpan.FromMilliseconds(peekHoverDelayMs);
+            autoDockIdleTimer.Interval = TimeSpan.FromSeconds(idleAutoDockSeconds > 0 ? idleAutoDockSeconds : 6);
+            if (menuAutoHide != null) menuAutoHide.IsChecked = autoHideEdge;
             if (menuScriptTrad != null) menuScriptTrad.IsChecked = IsTraditionalScript;
             if (menuScriptSimp != null) menuScriptSimp.IsChecked = !IsTraditionalScript;
             if (menuEnableF9 != null) menuEnableF9.IsChecked = enableF9;
             if (menuEnableF10 != null) menuEnableF10.IsChecked = enableF10;
             voicePill = new VoicePillWindow();
+            snapHint = new EdgeSnapHintWindow();
             this.SourceInitialized += (s, e) =>
             {
                 try { voicePill.Owner = this; } catch { }
+                try { snapHint.Owner = this; } catch { }
                 IntPtr hwnd = new WindowInteropHelper(this).Handle;
                 int exStyle = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
                 NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE, exStyle | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE);
@@ -2370,6 +3618,7 @@ namespace AgyOrb
                         NativeMethods.UnregisterHotKey(hwnd, NativeMethods.HOTKEY_ID_SUMMON_VOICE);
                     }
                     voicePill.Close();
+                    snapHint.Close();
                 }
                 catch { }
             };
@@ -2459,6 +3708,18 @@ namespace AgyOrb
                         enableF10 = cfg.enableF10;
                         savedPanelWidth = cfg.panelWidth;
                         savedPanelHeight = cfg.panelHeight;
+                        edgePeekOffset = Math.Max(10.0, Math.Min(104.0, cfg.edgePeekOffset > 0 ? cfg.edgePeekOffset : 52.0));
+                        dockSnapThreshold = Math.Max(10.0, Math.Min(150.0, cfg.dockSnapThreshold > 0 ? cfg.dockSnapThreshold : 56.0));
+                        undockThreshold = Math.Max(20.0, Math.Min(200.0, cfg.undockThreshold > 0 ? cfg.undockThreshold : 72.0));
+                        if (undockThreshold < dockSnapThreshold) undockThreshold = dockSnapThreshold;
+                        edgeHideDelayMs = Math.Max(0, Math.Min(5000, cfg.edgeHideDelayMs));
+                        idleAutoDockSeconds = Math.Max(0, Math.Min(120, cfg.idleAutoDockSeconds));
+                        tuckCooldownMs = Math.Max(0, Math.Min(3000, cfg.tuckCooldownMs));
+                        peekHoverDelayMs = Math.Max(0, Math.Min(2000, cfg.peekHoverDelayMs));
+                        panelAutoHideSeconds = Math.Max(0, Math.Min(600, cfg.panelAutoHideSeconds));
+                        voicePillHoldMs = Math.Max(300, Math.Min(5000, cfg.voicePillHoldMs > 0 ? cfg.voicePillHoldMs : 1400));
+                        uiLanguage = (cfg.uiLanguage == "zh-Hans" || cfg.uiLanguage == "en" || cfg.uiLanguage == "zh-Hant") ? cfg.uiLanguage : "zh-Hant";
+                        NativeMethods.CurrentLanguage = uiLanguage;
                     }
                     if (cfg != null && cfg.left >= vsLeft - 20 && cfg.left <= vsRight - 24 && cfg.top >= vsTop - 20 && cfg.top <= vsBottom - 24)
                     {
@@ -2498,7 +3759,17 @@ namespace AgyOrb
                     enableF9 = enableF9,
                     enableF10 = enableF10,
                     panelWidth = (chatPanel != null && chatPanel.Width > 0) ? chatPanel.Width : savedPanelWidth,
-                    panelHeight = (chatPanel != null && chatPanel.Height > 0) ? chatPanel.Height : savedPanelHeight
+                    panelHeight = (chatPanel != null && chatPanel.Height > 0) ? chatPanel.Height : savedPanelHeight,
+                    edgePeekOffset = edgePeekOffset,
+                    dockSnapThreshold = dockSnapThreshold,
+                    undockThreshold = undockThreshold,
+                    edgeHideDelayMs = edgeHideDelayMs,
+                    idleAutoDockSeconds = idleAutoDockSeconds,
+                    tuckCooldownMs = tuckCooldownMs,
+                    peekHoverDelayMs = peekHoverDelayMs,
+                    panelAutoHideSeconds = panelAutoHideSeconds,
+                    voicePillHoldMs = voicePillHoldMs,
+                    uiLanguage = uiLanguage
                 };
                 File.WriteAllText(configPath, js.Serialize(cfg), Encoding.UTF8);
             }
@@ -2518,24 +3789,165 @@ namespace AgyOrb
 
         private void TuckToEdge()
         {
-            if (dockEdge == DockEdge.None || !autoHideEdge || isDragging || chatPanel.IsVisible || chatPanel.IsVoiceBusy) return;
+            TuckToEdge(false);
+        }
+
+        public void SetUiLanguage(string lang)
+        {
+            uiLanguage = (lang == "zh-Hans" || lang == "en" || lang == "zh-Hant") ? lang : "zh-Hant";
+            NativeMethods.CurrentLanguage = uiLanguage;
+            ApplyLanguageToUi();
+            SavePosition();
+            UpdateVoicePill(NativeMethods.Tr("✓ 語言：繁體中文", "✓ 语言：简体中文", "✓ Language: English"), Color.FromRgb(52, 211, 153), voicePillHoldMs);
+        }
+
+        private void ApplyLanguageToUi()
+        {
+            NativeMethods.CurrentLanguage = uiLanguage;
+            if (menuLangHant != null) menuLangHant.IsChecked = (uiLanguage == "zh-Hant");
+            if (menuLangHans != null) menuLangHans.IsChecked = (uiLanguage == "zh-Hans");
+            if (menuLangEn != null) menuLangEn.IsChecked = (uiLanguage == "en");
+            if (menuToggle != null) menuToggle.Header = NativeMethods.Tr("開啟／收起對話窗", "开启／收起对话窗", "Toggle Chat Panel");
+            if (menuVoice != null) menuVoice.Header = NativeMethods.Tr("純語音輸入 (F9)", "纯语音输入 (F9)", "Voice Input (F9)");
+            if (menuSummonVoice != null) menuSummonVoice.Header = NativeMethods.Tr("召喚視窗＋語音 (F10)", "召唤窗口＋语音 (F10)", "Summon Panel + Voice (F10)");
+            if (menuScriptTrad != null) menuScriptTrad.Header = NativeMethods.Tr("語音輸出：繁體中文", "语音输出：繁体中文", "Voice Output: Traditional CN");
+            if (menuScriptSimp != null) menuScriptSimp.Header = NativeMethods.Tr("語音輸出：簡體中文", "语音输出：简体中文", "Voice Output: Simplified CN");
+            if (menuEnableF9 != null) menuEnableF9.Header = NativeMethods.Tr("啟用 F9 純語音輸入", "启用 F9 纯语音输入", "Enable F9 Voice Hotkey");
+            if (menuEnableF10 != null) menuEnableF10.Header = NativeMethods.Tr("啟用 F10 喚出對話窗語音", "启用 F10 唤出对话窗语音", "Enable F10 Panel+Voice Hotkey");
+            if (menuNew != null) menuNew.Header = NativeMethods.Tr("開啟新對話", "开启新对话", "New Conversation");
+            if (menuAutoHide != null) menuAutoHide.Header = NativeMethods.Tr("側邊自動收起", "侧边自动收起", "Auto-Hide at Edge");
+            if (menuSettings != null) menuSettings.Header = NativeMethods.Tr("⚙ 參數設定…", "⚙ 参数设置…", "⚙ Settings…");
+            if (menuRight != null) menuRight.Header = NativeMethods.Tr("貼靠螢幕右緣", "贴靠屏幕右缘", "Dock Right Edge");
+            if (menuLeft != null) menuLeft.Header = NativeMethods.Tr("貼靠螢幕左緣", "贴靠屏幕左缘", "Dock Left Edge");
+            if (menuTop != null) menuTop.Header = NativeMethods.Tr("貼靠螢幕頂緣", "贴靠屏幕顶缘", "Dock Top Edge");
+            if (menuExit != null) menuExit.Header = NativeMethods.Tr("退出懸浮球", "退出悬浮球", "Exit Agy Orb");
+            if (chatPanel != null) chatPanel.ApplyLanguage();
+        }
+
+        private void OpenSettingsWindow()
+        {
+            if (settingsWindow != null && settingsWindow.IsVisible)
+            {
+                settingsWindow.Activate();
+                return;
+            }
+            OrbConfig snap = new OrbConfig
+            {
+                autoHideEdge = autoHideEdge,
+                edgePeekOffset = edgePeekOffset,
+                dockSnapThreshold = dockSnapThreshold,
+                undockThreshold = undockThreshold,
+                edgeHideDelayMs = edgeHideDelayMs,
+                idleAutoDockSeconds = idleAutoDockSeconds,
+                tuckCooldownMs = tuckCooldownMs,
+                peekHoverDelayMs = peekHoverDelayMs,
+                panelAutoHideSeconds = panelAutoHideSeconds,
+                panelWidth = (chatPanel != null && chatPanel.Width > 0) ? chatPanel.Width : savedPanelWidth,
+                panelHeight = (chatPanel != null && chatPanel.Height > 0) ? chatPanel.Height : savedPanelHeight,
+                enableF9 = enableF9,
+                enableF10 = enableF10,
+                voiceScript = voiceScript,
+                voicePillHoldMs = voicePillHoldMs,
+                uiLanguage = uiLanguage
+            };
+            settingsWindow = new SettingsWindow(this, snap);
+            settingsWindow.Closed += (s, e) => { settingsWindow = null; };
+            settingsWindow.Show();
+            settingsWindow.Activate();
+        }
+
+        public void ApplySettings(OrbConfig next)
+        {
+            if (next == null) return;
+            bool f9Changed = (next.enableF9 != enableF9);
+            bool f10Changed = (next.enableF10 != enableF10);
+            bool scriptChanged = (next.voiceScript != voiceScript);
+
+            autoHideEdge = next.autoHideEdge;
+            edgePeekOffset = next.edgePeekOffset;
+            dockSnapThreshold = next.dockSnapThreshold;
+            undockThreshold = Math.Max(next.dockSnapThreshold, next.undockThreshold);
+            edgeHideDelayMs = next.edgeHideDelayMs;
+            idleAutoDockSeconds = next.idleAutoDockSeconds;
+            tuckCooldownMs = next.tuckCooldownMs;
+            peekHoverDelayMs = next.peekHoverDelayMs;
+            panelAutoHideSeconds = next.panelAutoHideSeconds;
+            voicePillHoldMs = next.voicePillHoldMs;
+
+            hideTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(0, edgeHideDelayMs));
+            peekDelayTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(0, peekHoverDelayMs));
+            if (idleAutoDockSeconds > 0)
+            {
+                autoDockIdleTimer.Interval = TimeSpan.FromSeconds(idleAutoDockSeconds);
+            }
+            else
+            {
+                autoDockIdleTimer.Stop();
+            }
+
+            if (menuAutoHide != null) menuAutoHide.IsChecked = autoHideEdge;
+            if (chatPanel != null)
+            {
+                chatPanel.ApplyAutoHideSeconds(panelAutoHideSeconds);
+            ApplyLanguageToUi();
+                if (next.panelWidth >= chatPanel.MinWidth && next.panelHeight >= chatPanel.MinHeight)
+                {
+                    chatPanel.Width = Math.Min(chatPanel.MaxWidth, next.panelWidth);
+                    chatPanel.Height = Math.Min(chatPanel.MaxHeight, next.panelHeight);
+                    savedPanelWidth = chatPanel.Width;
+                    savedPanelHeight = chatPanel.Height;
+                }
+            }
+
+            if (f9Changed) SetHotkeyEnabled(true, next.enableF9);
+            if (f10Changed) SetHotkeyEnabled(false, next.enableF10);
+            if (scriptChanged) SetVoiceScript(next.voiceScript);
+            if (next.uiLanguage != uiLanguage)
+            {
+                uiLanguage = (next.uiLanguage == "zh-Hans" || next.uiLanguage == "en" || next.uiLanguage == "zh-Hant") ? next.uiLanguage : "zh-Hant";
+                ApplyLanguageToUi();
+            }
+
+            if (!autoHideEdge && isDockedHidden)
+            {
+                PeekOutOrb();
+            }
+            else if (autoHideEdge && isDockedHidden && dockEdge != DockEdge.None)
+            {
+                TuckToEdge(true);
+            }
+            if (chatPanel != null && chatPanel.IsVisible)
+            {
+                PositionChatNearOrb();
+            }
+
+            SavePosition();
+            UpdateVoicePill("✓ 已套用設定", Color.FromRgb(52, 211, 153), voicePillHoldMs);
+            NativeMethods.LogOrb("[Settings] applied: peek=" + edgePeekOffset + " snap=" + dockSnapThreshold + " undock=" + undockThreshold + " hideMs=" + edgeHideDelayMs + " idleDockS=" + idleAutoDockSeconds + " cooldownMs=" + tuckCooldownMs + " dwellMs=" + peekHoverDelayMs + " panelHideS=" + panelAutoHideSeconds + " pillMs=" + voicePillHoldMs);
+        }
+
+        private void TuckToEdge(bool forceEvenIfChatOpen)
+        {
+            if (dockEdge == DockEdge.None || (!forceEvenIfChatOpen && (!autoHideEdge || chatPanel.IsVisible)) || isDragging || chatPanel.IsVoiceBusy) return;
             Rect work = GetWorkAreaForOrb(dockedLeft, dockedTop);
             double targetLeft = dockedLeft;
             double targetTop = dockedTop;
             if (dockEdge == DockEdge.Right)
             {
-                targetLeft = work.Right - EdgePeekOffset;
+                targetLeft = work.Right - edgePeekOffset;
             }
             else if (dockEdge == DockEdge.Left)
             {
-                targetLeft = work.Left - this.Width + EdgePeekOffset;
+                targetLeft = work.Left - this.Width + edgePeekOffset;
             }
             else if (dockEdge == DockEdge.Top)
             {
-                targetTop = work.Top - this.Height + EdgePeekOffset;
+                targetTop = work.Top - this.Height + edgePeekOffset;
             }
             isDockedHidden = true;
-            AnimateEdge(targetLeft, targetTop, 0.85, 220);
+            tuckCooldownUntilUtc = DateTime.UtcNow.AddMilliseconds(tuckCooldownMs);
+            peekDelayTimer.Stop();
+            AnimateEdge(targetLeft, targetTop, 0.90, 220);
         }
 
         private void PeekOutOrb()
@@ -2612,6 +4024,19 @@ namespace AgyOrb
             ((UIElement)sender).CaptureMouse();
         }
 
+        private void SetRingMagneticBoost(bool active)
+        {
+            if (magneticBoostActive == active) return;
+            magneticBoostActive = active;
+            glowRing.StrokeThickness = active ? 5.2 : 3.6;
+            DropShadowEffect dse = glowRing.Effect as DropShadowEffect;
+            if (dse != null)
+            {
+                dse.BlurRadius = active ? 26 : 18;
+                dse.Opacity = active ? 1.0 : 0.90;
+            }
+        }
+
         private void Orb_MouseMove(object sender, MouseEventArgs e)
         {
             if (!isDragging) return;
@@ -2629,10 +4054,10 @@ namespace AgyOrb
                 double vsTop = SystemParameters.VirtualScreenTop;
                 double vsRight = vsLeft + SystemParameters.VirtualScreenWidth;
                 double vsBottom = vsTop + SystemParameters.VirtualScreenHeight;
-                if (nextLeft < vsLeft - this.Width + EdgePeekOffset) nextLeft = vsLeft - this.Width + EdgePeekOffset;
-                if (nextLeft > vsRight - EdgePeekOffset) nextLeft = vsRight - EdgePeekOffset;
-                if (nextTop < vsTop - this.Height + EdgePeekOffset) nextTop = vsTop - this.Height + EdgePeekOffset;
-                if (nextTop > vsBottom - EdgePeekOffset) nextTop = vsBottom - EdgePeekOffset;
+                if (nextLeft < vsLeft - this.Width + edgePeekOffset) nextLeft = vsLeft - this.Width + edgePeekOffset;
+                if (nextLeft > vsRight - edgePeekOffset) nextLeft = vsRight - edgePeekOffset;
+                if (nextTop < vsTop - this.Height + edgePeekOffset) nextTop = vsTop - this.Height + edgePeekOffset;
+                if (nextTop > vsBottom - edgePeekOffset) nextTop = vsBottom - edgePeekOffset;
 
                 this.Left = nextLeft;
                 this.Top = nextTop;
@@ -2641,10 +4066,43 @@ namespace AgyOrb
                 double distLeft = this.Left - work.Left;
                 double distRight = work.Right - (this.Left + this.Width);
                 double distTop = this.Top - work.Top;
-                if (distLeft > UndockThreshold && distRight > UndockThreshold && distTop > UndockThreshold)
+                if (distLeft > undockThreshold && distRight > undockThreshold && distTop > undockThreshold)
                 {
                     dockEdge = DockEdge.None;
                     isDockedHidden = false;
+                }
+
+                // Live magnetic snap hint bar
+                double minSnap = double.MaxValue;
+                bool hintTop = false;
+                bool hintRight = false;
+                if (distLeft <= dockSnapThreshold && distLeft < minSnap)
+                {
+                    minSnap = distLeft;
+                    hintTop = false;
+                    hintRight = false;
+                }
+                if (distRight <= dockSnapThreshold && distRight < minSnap)
+                {
+                    minSnap = distRight;
+                    hintTop = false;
+                    hintRight = true;
+                }
+                if (distTop <= dockSnapThreshold && distTop < minSnap)
+                {
+                    minSnap = distTop;
+                    hintTop = true;
+                    hintRight = false;
+                }
+                if (minSnap < double.MaxValue)
+                {
+                    snapHint.ShowHint(hintTop, hintRight, new Rect(this.Left, this.Top, this.Width, this.Height), work);
+                    SetRingMagneticBoost(true);
+                }
+                else
+                {
+                    snapHint.HideHint();
+                    SetRingMagneticBoost(false);
                 }
 
                 if (chatPanel.IsVisible) PositionChatNearOrb();
@@ -2656,6 +4114,8 @@ namespace AgyOrb
             if (!isDragging) return;
             isDragging = false;
             ((UIElement)sender).ReleaseMouseCapture();
+            snapHint.HideHint();
+            SetRingMagneticBoost(false);
             if (movedDuringDrag)
             {
                 Rect work = GetWorkAreaForOrb(this.Left, this.Top);
@@ -2665,22 +4125,22 @@ namespace AgyOrb
 
                 DockEdge newEdge = dockEdge;
                 double minDist = double.MaxValue;
-                if (distLeft <= DockSnapThreshold && distLeft < minDist)
+                if (distLeft <= dockSnapThreshold && distLeft < minDist)
                 {
                     minDist = distLeft;
                     newEdge = DockEdge.Left;
                 }
-                if (distRight <= DockSnapThreshold && distRight < minDist)
+                if (distRight <= dockSnapThreshold && distRight < minDist)
                 {
                     minDist = distRight;
                     newEdge = DockEdge.Right;
                 }
-                if (distTop <= DockSnapThreshold && distTop < minDist)
+                if (distTop <= dockSnapThreshold && distTop < minDist)
                 {
                     minDist = distTop;
                     newEdge = DockEdge.Top;
                 }
-                if (minDist == double.MaxValue && distLeft > UndockThreshold && distRight > UndockThreshold && distTop > UndockThreshold)
+                if (minDist == double.MaxValue && distLeft > undockThreshold && distRight > undockThreshold && distTop > undockThreshold)
                 {
                     newEdge = DockEdge.None;
                 }
@@ -2690,21 +4150,27 @@ namespace AgyOrb
 
                 if (dockEdge == DockEdge.Left)
                 {
-                    this.Left = work.Left + EdgeOpenMargin;
-                    if (this.Top < work.Top) this.Top = work.Top + EdgeOpenMargin;
-                    if (this.Top + this.Height > work.Bottom) this.Top = work.Bottom - this.Height - EdgeOpenMargin;
+                    dockedLeft = work.Left + EdgeOpenMargin;
+                    dockedTop = Math.Max(work.Top + EdgeOpenMargin, Math.Min(work.Bottom - this.Height - EdgeOpenMargin, this.Top));
+                    SavePosition();
+                    TuckToEdge(true);
+                    if (chatPanel.IsVisible) PositionChatNearOrb(true);
                 }
                 else if (dockEdge == DockEdge.Right)
                 {
-                    this.Left = work.Right - this.Width - EdgeOpenMargin;
-                    if (this.Top < work.Top) this.Top = work.Top + EdgeOpenMargin;
-                    if (this.Top + this.Height > work.Bottom) this.Top = work.Bottom - this.Height - EdgeOpenMargin;
+                    dockedLeft = work.Right - this.Width - EdgeOpenMargin;
+                    dockedTop = Math.Max(work.Top + EdgeOpenMargin, Math.Min(work.Bottom - this.Height - EdgeOpenMargin, this.Top));
+                    SavePosition();
+                    TuckToEdge(true);
+                    if (chatPanel.IsVisible) PositionChatNearOrb(true);
                 }
                 else if (dockEdge == DockEdge.Top)
                 {
-                    this.Top = work.Top + EdgeOpenMargin;
-                    if (this.Left < work.Left) this.Left = work.Left + EdgeOpenMargin;
-                    if (this.Left + this.Width > work.Right) this.Left = work.Right - this.Width - EdgeOpenMargin;
+                    dockedTop = work.Top + EdgeOpenMargin;
+                    dockedLeft = Math.Max(work.Left + EdgeOpenMargin, Math.Min(work.Right - this.Width - EdgeOpenMargin, this.Left));
+                    SavePosition();
+                    TuckToEdge(true);
+                    if (chatPanel.IsVisible) PositionChatNearOrb(true);
                 }
                 else
                 {
@@ -2712,13 +4178,13 @@ namespace AgyOrb
                     if (this.Left + this.Width > work.Right) this.Left = work.Right - this.Width - EdgeOpenMargin;
                     if (this.Top < work.Top) this.Top = work.Top + EdgeOpenMargin;
                     if (this.Top + this.Height > work.Bottom) this.Top = work.Bottom - this.Height - EdgeOpenMargin;
+                    dockedLeft = this.Left;
+                    dockedTop = this.Top;
+                    SavePosition();
+                    SetOrbHiddenForPanel(false);
+                    if (chatPanel.IsVisible) PositionChatNearOrb(false);
+                    ScheduleEdgeHideOrAutoDock();
                 }
-
-                dockedLeft = this.Left;
-                dockedTop = this.Top;
-                SavePosition();
-                if (chatPanel.IsVisible) PositionChatNearOrb();
-                ScheduleEdgeHideOrAutoDock();
             }
             else
             {
@@ -2782,7 +4248,7 @@ namespace AgyOrb
                 hideTimer.Stop();
                 hideTimer.Start();
             }
-            else if (!IsTaskRunning)
+            else if (!IsTaskRunning && idleAutoDockSeconds > 0)
             {
                 hideTimer.Stop();
                 autoDockIdleTimer.Stop();
@@ -2851,12 +4317,53 @@ namespace AgyOrb
             chatPanel.StartVoiceInput(false);
         }
 
+        private void SetOrbHiddenForPanel(bool hide)
+        {
+            // Never fully hide the orb: keep it visible/half-peeking at all times
+            orbHiddenForPanel = false;
+            this.IsHitTestVisible = true;
+            if (!isDockedHidden)
+            {
+                this.Opacity = 1.0;
+            }
+        }
+
+        private void OnChatPanelHidden()
+        {
+            SetOrbHiddenForPanel(false);
+            if (dockEdge != DockEdge.None)
+            {
+                Rect work = GetWorkAreaForOrb(dockedLeft, dockedTop);
+                if (dockedTop < work.Top + EdgeOpenMargin) dockedTop = work.Top + EdgeOpenMargin;
+                if (dockedTop + this.Height > work.Bottom - EdgeOpenMargin) dockedTop = work.Bottom - this.Height - EdgeOpenMargin;
+                if (dockedLeft < work.Left + EdgeOpenMargin) dockedLeft = work.Left + EdgeOpenMargin;
+                if (dockedLeft + this.Width > work.Right - EdgeOpenMargin) dockedLeft = work.Right - this.Width - EdgeOpenMargin;
+                if (autoHideEdge && !isMouseOverOrb && !isDragging && !chatPanel.IsVoiceBusy)
+                {
+                    TuckToEdge();
+                }
+                else
+                {
+                    ClearPositionAnimations();
+                    this.Left = dockedLeft;
+                    this.Top = dockedTop;
+                    this.Opacity = 1.0;
+                    isDockedHidden = false;
+                }
+            }
+            else
+            {
+                ScheduleEdgeHideOrAutoDock();
+            }
+        }
+
         private void ShowChatNearOrb()
         {
             hideTimer.Stop();
             autoDockIdleTimer.Stop();
+            SetOrbHiddenForPanel(false);
             if (isDockedHidden) PeekOutOrb();
-            PositionChatNearOrb();
+            PositionChatNearOrb(false);
             chatPanel.Show();
             chatPanel.AnimateOpen();
             chatPanel.Activate();
@@ -2866,31 +4373,40 @@ namespace AgyOrb
 
         private void PositionChatNearOrb()
         {
+            PositionChatNearOrb(orbHiddenForPanel);
+        }
+
+        private void PositionChatNearOrb(bool flushWhenDocked)
+        {
             double anchorLeft = isDockedHidden ? dockedLeft : this.Left;
             double anchorTop = isDockedHidden ? dockedTop : this.Top;
             Rect work = GetWorkAreaForOrb(anchorLeft, anchorTop);
             double panelLeft;
             double panelTop;
 
+            bool orbOnRight = (dockEdge == DockEdge.Right);
             if (dockEdge == DockEdge.Left)
             {
-                panelLeft = anchorLeft + this.Width - 6;
+                orbOnRight = false;
+                panelLeft = (flushWhenDocked || isDockedHidden) ? (work.Left + edgePeekOffset + 4) : (anchorLeft + this.Width - 6);
                 panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
             }
             else if (dockEdge == DockEdge.Right)
             {
-                panelLeft = anchorLeft - chatPanel.Width + 6;
+                orbOnRight = true;
+                panelLeft = (flushWhenDocked || isDockedHidden) ? (work.Right - edgePeekOffset - chatPanel.Width - 4) : (anchorLeft - chatPanel.Width + 6);
                 panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
             }
             else if (dockEdge == DockEdge.Top)
             {
+                orbOnRight = (anchorLeft + this.Width / 2) >= (work.Left + work.Width / 2);
                 panelLeft = anchorLeft + (this.Width / 2) - (chatPanel.Width / 2);
-                panelTop = anchorTop + this.Height - 6;
+                panelTop = (flushWhenDocked || isDockedHidden) ? (work.Top + edgePeekOffset + 4) : (anchorTop + this.Height - 6);
             }
             else
             {
-                bool onRightHalf = (anchorLeft + this.Width / 2) >= (work.Left + work.Width / 2);
-                panelLeft = onRightHalf ? (anchorLeft - chatPanel.Width + 6) : (anchorLeft + this.Width - 6);
+                orbOnRight = (anchorLeft + this.Width / 2) >= (work.Left + work.Width / 2);
+                panelLeft = orbOnRight ? (anchorLeft - chatPanel.Width + 6) : (anchorLeft + this.Width - 6);
                 panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
             }
 
@@ -2900,6 +4416,68 @@ namespace AgyOrb
             if (panelTop + chatPanel.Height > work.Bottom - 6) panelTop = work.Bottom - chatPanel.Height - 6;
             chatPanel.Left = panelLeft;
             chatPanel.Top = panelTop;
+            chatPanel.UpdateResizeGripSide(orbOnRight);
+        }
+
+        public void BeginPanelLinkedDrag()
+        {
+            hideTimer.Stop();
+            autoDockIdleTimer.Stop();
+            ClearPositionAnimations();
+            isDockedHidden = false;
+            if (!orbHiddenForPanel)
+            {
+                this.Opacity = 1.0;
+            }
+        }
+
+        public void MoveLinkedFromPanel(double nextOrbLeft, double nextOrbTop)
+        {
+            this.Left = nextOrbLeft;
+            this.Top = nextOrbTop;
+            if (orbHiddenForPanel)
+            {
+                Rect work = GetWorkAreaForOrb(chatPanel.Left, chatPanel.Top);
+                double pDistL = chatPanel.Left - work.Left;
+                double pDistR = work.Right - (chatPanel.Left + chatPanel.Width);
+                double pDistT = chatPanel.Top - work.Top;
+                if (pDistL > undockThreshold && pDistR > undockThreshold && pDistT > undockThreshold)
+                {
+                    dockEdge = DockEdge.None;
+                    SetOrbHiddenForPanel(false);
+                }
+            }
+        }
+
+        public void EndPanelLinkedDrag()
+        {
+            Rect work = GetWorkAreaForOrb(this.Left, this.Top);
+            double distLeft = this.Left - work.Left;
+            double distRight = work.Right - (this.Left + this.Width);
+            double distTop = this.Top - work.Top;
+            if (distLeft <= dockSnapThreshold && distLeft <= distRight && distLeft <= distTop)
+            {
+                dockEdge = DockEdge.Left;
+            }
+            else if (distRight <= dockSnapThreshold && distRight <= distTop)
+            {
+                dockEdge = DockEdge.Right;
+            }
+            else if (distTop <= dockSnapThreshold)
+            {
+                dockEdge = DockEdge.Top;
+            }
+            else if (distLeft > undockThreshold && distRight > undockThreshold && distTop > undockThreshold)
+            {
+                dockEdge = DockEdge.None;
+                SetOrbHiddenForPanel(false);
+            }
+            dockedLeft = this.Left;
+            dockedTop = this.Top;
+
+            bool orbOnRight = (dockEdge == DockEdge.Right) || (dockEdge != DockEdge.Left && (chatPanel.Left + chatPanel.Width / 2.0) >= (work.Left + work.Width / 2.0));
+            chatPanel.UpdateResizeGripSide(orbOnRight);
+            SavePosition();
         }
 
         private void ApplyHotkeyRegistrations()
@@ -3085,7 +4663,7 @@ namespace AgyOrb
                     try
                     {
                         IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                        if (hwnd != IntPtr.Zero)
+                        if (hwnd != IntPtr.Zero && !orbHiddenForPanel && (chatPanel == null || !chatPanel.IsActive))
                         {
                             NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
                                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
