@@ -48,6 +48,7 @@ namespace AgyOrb
         public int panelAutoHideSeconds = 20;
         public int voicePillHoldMs = 1400;
         public string uiLanguage = "zh-Hans";
+        public bool panelFlushWhenOrbHidden = true;
     }
 
     public class StepItem
@@ -136,6 +137,23 @@ namespace AgyOrb
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
+        public const int WM_NCLBUTTONDOWN = 0x00A1;
+        public const int WM_EXITSIZEMOVE = 0x0232;
+        public const int HTLEFT = 10;
+        public const int HTRIGHT = 11;
+        public const int HTTOP = 12;
+        public const int HTTOPLEFT = 13;
+        public const int HTTOPRIGHT = 14;
+        public const int HTBOTTOM = 15;
+        public const int HTBOTTOMLEFT = 16;
+        public const int HTBOTTOMRIGHT = 17;
+
+        [DllImport("user32.dll")]
+        public static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
         public const uint CFS_POINT = 0x0002;
         public const uint CFS_CANDIDATEPOS = 0x0040;
         public const uint CFS_EXCLUDE = 0x0080;
@@ -170,6 +188,11 @@ namespace AgyOrb
         public static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
 
         public static string CurrentLanguage = "zh-Hans";
+        public const string AppVersion = "1.4.0";
+        public const string BuildDate = "2026-12-29";
+        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 7, 45, 0, DateTimeKind.Utc);
+        public const string RepoUrl = "https://github.com/Mason724/agy-orb";
+        public const string RepoApiUrl = "https://api.github.com/repos/Mason724/agy-orb/commits/main";
 
         public static string Tr(string zhHant, string zhHans, string en)
         {
@@ -746,6 +769,8 @@ namespace AgyOrb
         private bool isTranscribingVoice = false;
         public bool IsVoiceBusy { get { return isRecordingVoice || isTranscribingVoice; } }
         private string voiceWavPath = "";
+        private int voiceInsertStart = 0;
+        private int voiceInsertLength = 0;
         private string lastRenderSignature = "";
         private bool isSending = false;
         private readonly DispatcherTimer autoHideTimer;
@@ -755,19 +780,6 @@ namespace AgyOrb
         private readonly Border resizeGrip;
         private readonly TextBlock resizeGripGlyph;
         private bool resizeOnLeft = true;
-        private bool isResizingPanel = false;
-        private NativeMethods.POINT resizeStartCursor;
-        private double resizeDpiX = 1.0;
-        private double resizeDpiY = 1.0;
-        private int resizeStartLeftPx;
-        private int resizeStartTopPx;
-        private int resizeStartRightPx;
-        private int resizeStartWidthPx;
-        private int resizeStartHeightPx;
-        private int resizeLastLeftPx;
-        private int resizeLastWidthPx;
-        private int resizeLastHeightPx;
-        private IntPtr resizeHwnd = IntPtr.Zero;
         private bool isHeaderDragging = false;
         private NativeMethods.POINT headerDragStartCursor;
         private double headerDpiX = 1.0;
@@ -1175,87 +1187,19 @@ namespace AgyOrb
             resizeGrip.MouseLeftButtonDown += (s, e) =>
             {
                 if (e.ButtonState != MouseButtonState.Pressed) return;
-                resizeHwnd = new WindowInteropHelper(this).Handle;
-                if (resizeHwnd == IntPtr.Zero) return;
-                NativeMethods.RECT wr;
-                if (!NativeMethods.GetWindowRect(resizeHwnd, out wr)) return;
-                if (!NativeMethods.GetCursorPos(out resizeStartCursor)) return;
-                isResizingPanel = true;
-                resizeDpiX = 1.0;
-                resizeDpiY = 1.0;
-                PresentationSource src = PresentationSource.FromVisual(this);
-                if (src != null && src.CompositionTarget != null)
-                {
-                    resizeDpiX = src.CompositionTarget.TransformToDevice.M11;
-                    resizeDpiY = src.CompositionTarget.TransformToDevice.M22;
-                }
-                resizeStartLeftPx = wr.Left;
-                resizeStartTopPx = wr.Top;
-                resizeStartRightPx = wr.Right;
-                resizeStartWidthPx = wr.Right - wr.Left;
-                resizeStartHeightPx = wr.Bottom - wr.Top;
-                resizeLastLeftPx = resizeStartLeftPx;
-                resizeLastWidthPx = resizeStartWidthPx;
-                resizeLastHeightPx = resizeStartHeightPx;
-                resizeGrip.CaptureMouse();
+                IntPtr chatHwnd = new WindowInteropHelper(this).Handle;
+                if (chatHwnd == IntPtr.Zero) return;
+                int ht = resizeOnLeft ? NativeMethods.HTBOTTOMLEFT : NativeMethods.HTBOTTOMRIGHT;
                 e.Handled = true;
+                NativeMethods.ReleaseCapture();
+                NativeMethods.SendMessage(chatHwnd, NativeMethods.WM_NCLBUTTONDOWN, new IntPtr(ht), IntPtr.Zero);
             };
-            resizeGrip.MouseMove += (s, e) =>
+
+            this.SourceInitialized += (s, e) =>
             {
-                if (!isResizingPanel || resizeHwnd == IntPtr.Zero) return;
-                NativeMethods.POINT cur;
-                if (!NativeMethods.GetCursorPos(out cur)) return;
-                int dxPx = cur.X - resizeStartCursor.X;
-                int dyPx = cur.Y - resizeStartCursor.Y;
-                int minWPx = (int)Math.Round(this.MinWidth * resizeDpiX);
-                int maxWPx = (int)Math.Round(this.MaxWidth * resizeDpiX);
-                int minHPx = (int)Math.Round(this.MinHeight * resizeDpiY);
-                int maxHPx = (int)Math.Round(this.MaxHeight * resizeDpiY);
-
-                int newHPx = Math.Max(minHPx, Math.Min(maxHPx, resizeStartHeightPx + dyPx));
-                int newWPx;
-                int newLeftPx;
-                if (resizeOnLeft)
-                {
-                    newWPx = Math.Max(minWPx, Math.Min(maxWPx, resizeStartWidthPx - dxPx));
-                    newLeftPx = resizeStartRightPx - newWPx;
-                }
-                else
-                {
-                    newWPx = Math.Max(minWPx, Math.Min(maxWPx, resizeStartWidthPx + dxPx));
-                    newLeftPx = resizeStartLeftPx;
-                }
-
-                if (Math.Abs(newLeftPx - resizeLastLeftPx) < 1 && Math.Abs(newWPx - resizeLastWidthPx) < 1 && Math.Abs(newHPx - resizeLastHeightPx) < 1)
-                {
-                    e.Handled = true;
-                    return;
-                }
-
-                resizeLastLeftPx = newLeftPx;
-                resizeLastWidthPx = newWPx;
-                resizeLastHeightPx = newHPx;
-
-                NativeMethods.SetWindowPos(resizeHwnd, IntPtr.Zero, newLeftPx, resizeStartTopPx, newWPx, newHPx,
-                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOCOPYBITS);
-                e.Handled = true;
-            };
-            resizeGrip.MouseLeftButtonUp += (s, e) =>
-            {
-                if (!isResizingPanel) return;
-                isResizingPanel = false;
-                resizeGrip.ReleaseMouseCapture();
-                NativeMethods.RECT wr;
-                if (resizeHwnd != IntPtr.Zero && NativeMethods.GetWindowRect(resizeHwnd, out wr))
-                {
-                    this.Left = wr.Left / resizeDpiX;
-                    this.Top = wr.Top / resizeDpiY;
-                    this.Width = (wr.Right - wr.Left) / resizeDpiX;
-                    this.Height = (wr.Bottom - wr.Top) / resizeDpiY;
-                }
-                ownerOrb.SavePanelSize(this.Width, this.Height);
-                ResetAutoHideTimer();
-                e.Handled = true;
+                IntPtr chatHwnd = new WindowInteropHelper(this).Handle;
+                HwndSource hs = HwndSource.FromHwnd(chatHwnd);
+                if (hs != null) hs.AddHook(ChatWndProc);
             };
 
             Grid outerHost = new Grid();
@@ -1745,6 +1689,16 @@ namespace AgyOrb
             attachmentBar.Visibility = Visibility.Visible;
         }
 
+        private IntPtr ChatWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == NativeMethods.WM_EXITSIZEMOVE)
+            {
+                ownerOrb.SavePanelSize(this.Width, this.Height);
+                ResetAutoHideTimer();
+            }
+            return IntPtr.Zero;
+        }
+
         private void InputBox_PreviewKeyDown(object sender, KeyEventArgs e)
         {
             UpdateImePosition();
@@ -2037,6 +1991,8 @@ namespace AgyOrb
                         return;
                     }
                     isRecordingVoice = true;
+                    voiceInsertStart = inputBox.SelectionStart;
+                    voiceInsertLength = inputBox.SelectionLength;
                     micBtn.Content = "■";
                     micBtn.Background = new SolidColorBrush(Color.FromArgb(230, 225, 29, 72));
                     micBtn.ToolTip = NativeMethods.Tr("停止錄音並轉文字 (F9 / F10)", "停止录音并转文字 (F9 / F10)", "Stop recording & transcribe (F9 / F10)");
@@ -2187,12 +2143,13 @@ namespace AgyOrb
                         NativeMethods.PlayBeep(1046, 60);
                         if (!fromGlobalHotkey || (this.IsVisible && this.IsActive))
                         {
-                            if (!string.IsNullOrEmpty(inputBox.Text) && !inputBox.Text.EndsWith(" "))
-                            {
-                                inputBox.Text += " ";
-                            }
-                            inputBox.Text += recognized;
-                            inputBox.CaretIndex = inputBox.Text.Length;
+                            string current = inputBox.Text ?? "";
+                            int targetStart = inputBox.IsFocused ? inputBox.SelectionStart : voiceInsertStart;
+                            int targetLen = inputBox.IsFocused ? inputBox.SelectionLength : voiceInsertLength;
+                            int start = Math.Max(0, Math.Min(targetStart, current.Length));
+                            int len = Math.Max(0, Math.Min(targetLen, current.Length - start));
+                            inputBox.Text = current.Remove(start, len).Insert(start, recognized);
+                            inputBox.CaretIndex = start + recognized.Length;
                             FocusInput();
                         }
                         else
@@ -2876,6 +2833,7 @@ namespace AgyOrb
     {
         private readonly OrbWindow ownerOrb;
         private readonly CheckBox chkAutoHideEdge;
+        private readonly CheckBox chkFlushWhenHidden;
         private readonly TextBox txtPeekOffset;
         private readonly TextBox txtSnapThreshold;
         private readonly TextBox txtUndockThreshold;
@@ -2950,7 +2908,7 @@ namespace AgyOrb
             hGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             TextBlock hTitle = new TextBlock
             {
-                Text = NativeMethods.Tr("⚙ 懸浮球參數設定", "⚙ 悬浮球参数设置", "⚙ Orb Settings"),
+                Text = NativeMethods.Tr("⚙ 懸浮球參數設定", "⚙ 悬浮球参数设置", "⚙ Orb Settings") + "  v" + NativeMethods.AppVersion,
                 Foreground = new SolidColorBrush(Color.FromRgb(245, 240, 255)),
                 FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
@@ -3003,6 +2961,8 @@ namespace AgyOrb
             body.Children.Add(MakeSectionTitle(NativeMethods.Tr("靠邊磁吸與隱藏", "靠边磁吸与隐藏", "Edge Snap & Auto-Hide")));
             chkAutoHideEdge = MakeCheck(NativeMethods.Tr("啟用靠邊自動半露隱藏", "启用靠边自动半露隐藏", "Enable auto half-hide at edges"), current.autoHideEdge);
             body.Children.Add(chkAutoHideEdge);
+            chkFlushWhenHidden = MakeCheck(NativeMethods.Tr("頭像半露時對話窗貼齊邊框", "头像半露时对话窗贴齐边框", "Snap panel flush to edge when orb is tucked"), current.panelFlushWhenOrbHidden);
+            body.Children.Add(chkFlushWhenHidden);
             body.Children.Add(MakeRow(NativeMethods.Tr("靠邊隱藏偏移 (px)", "靠边隐藏偏移 (px)", "Edge peek offset (px)"), NativeMethods.Tr("10 ~ 104（預設 52 半露）", "10 ~ 104（默认 52 半露）", "10 ~ 104 (default 52 = half)"), out txtPeekOffset, current.edgePeekOffset.ToString("0.#")));
             body.Children.Add(MakeRow(NativeMethods.Tr("磁吸感應距離 (px)", "磁吸感应距离 (px)", "Snap threshold (px)"), NativeMethods.Tr("10 ~ 150（預設 56）", "10 ~ 150（默认 56）", "10 ~ 150 (default 56)"), out txtSnapThreshold, current.dockSnapThreshold.ToString("0.#")));
             body.Children.Add(MakeRow(NativeMethods.Tr("拖離解除距離 (px)", "拖离解除距离 (px)", "Undock threshold (px)"), NativeMethods.Tr("20 ~ 200（預設 72）", "20 ~ 200（默认 72）", "20 ~ 200 (default 72)"), out txtUndockThreshold, current.undockThreshold.ToString("0.#")));
@@ -3039,26 +2999,33 @@ namespace AgyOrb
             };
             Grid fGrid = new Grid();
             fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            Button resetBtn = MakeButton(NativeMethods.Tr("恢復預設值", "恢复默认值", "Defaults"), 96, 30, Color.FromArgb(90, 76, 56, 128), Color.FromRgb(233, 213, 255), 11.5);
+            Button resetBtn = MakeButton(NativeMethods.Tr("恢復預設值", "恢复默认值", "Defaults"), 86, 30, Color.FromArgb(90, 76, 56, 128), Color.FromRgb(233, 213, 255), 11);
+            resetBtn.Margin = new Thickness(0, 0, 6, 0);
             resetBtn.Click += (s, e) => FillDefaults();
             Grid.SetColumn(resetBtn, 0);
 
-            Button cancelBtn = MakeButton(NativeMethods.Tr("取消", "取消", "Cancel"), 68, 30, Color.FromArgb(70, 255, 255, 255), Color.FromRgb(221, 214, 254), 12);
-            cancelBtn.Margin = new Thickness(0, 0, 8, 0);
-            cancelBtn.Click += (s, e) => this.Close();
-            Grid.SetColumn(cancelBtn, 2);
+            Button updateBtn = MakeButton(NativeMethods.Tr("檢查更新", "检查更新", "Updates"), 78, 30, Color.FromArgb(90, 56, 120, 180), Color.FromRgb(224, 242, 254), 11);
+            updateBtn.Click += (s, e) => ownerOrb.CheckForUpdates();
+            Grid.SetColumn(updateBtn, 1);
 
-            Button saveBtn = MakeButton(NativeMethods.Tr("套用並儲存", "应用并保存", "Apply & Save"), 102, 30, Color.FromRgb(139, 92, 246), Colors.White, 12);
+            Button cancelBtn = MakeButton(NativeMethods.Tr("取消", "取消", "Cancel"), 62, 30, Color.FromArgb(70, 255, 255, 255), Color.FromRgb(221, 214, 254), 11.5);
+            cancelBtn.Margin = new Thickness(0, 0, 6, 0);
+            cancelBtn.Click += (s, e) => this.Close();
+            Grid.SetColumn(cancelBtn, 3);
+
+            Button saveBtn = MakeButton(NativeMethods.Tr("套用並儲存", "应用并保存", "Apply & Save"), 98, 30, Color.FromRgb(139, 92, 246), Colors.White, 11.5);
             saveBtn.Background = new LinearGradientBrush(Color.FromRgb(139, 92, 246), Color.FromRgb(236, 72, 153), 0.0);
             saveBtn.FontWeight = FontWeights.SemiBold;
             saveBtn.Click += (s, e) => ApplyAndClose();
-            Grid.SetColumn(saveBtn, 3);
+            Grid.SetColumn(saveBtn, 4);
 
             fGrid.Children.Add(resetBtn);
+            fGrid.Children.Add(updateBtn);
             fGrid.Children.Add(cancelBtn);
             fGrid.Children.Add(saveBtn);
             footer.Child = fGrid;
@@ -3081,6 +3048,7 @@ namespace AgyOrb
         private void FillDefaults()
         {
             chkAutoHideEdge.IsChecked = true;
+            chkFlushWhenHidden.IsChecked = true;
             txtPeekOffset.Text = "52";
             txtSnapThreshold.Text = "56";
             txtUndockThreshold.Text = "72";
@@ -3115,6 +3083,7 @@ namespace AgyOrb
         {
             OrbConfig next = new OrbConfig();
             next.autoHideEdge = chkAutoHideEdge.IsChecked == true;
+            next.panelFlushWhenOrbHidden = chkFlushWhenHidden.IsChecked == true;
             next.edgePeekOffset = ParseDouble(txtPeekOffset.Text, 52.0, 10.0, 104.0);
             next.dockSnapThreshold = ParseDouble(txtSnapThreshold.Text, 56.0, 10.0, 150.0);
             next.undockThreshold = ParseDouble(txtUndockThreshold.Text, 72.0, 20.0, 200.0);
@@ -3303,6 +3272,8 @@ namespace AgyOrb
         private MenuItem menuVoice;
         private MenuItem menuSummonVoice;
         private MenuItem menuSettings;
+        private MenuItem menuCheckUpdate;
+        private bool panelFlushWhenOrbHidden = true;
         private MenuItem menuLangRoot;
         private MenuItem menuLangHant;
         private MenuItem menuLangHans;
@@ -3535,6 +3506,8 @@ namespace AgyOrb
             menuLangRoot.Items.Add(menuLangEn);
             menuSettings = new MenuItem { Header = "⚙ 參數設定…" };
             menuSettings.Click += (s, e) => OpenSettingsWindow();
+            menuCheckUpdate = new MenuItem { Header = "檢查更新" };
+            menuCheckUpdate.Click += (s, e) => CheckForUpdates();
             menuRight = new MenuItem { Header = "貼靠螢幕右緣" };
             menuRight.Click += (s, e) => SnapToEdge(DockEdge.Right);
             menuLeft = new MenuItem { Header = "貼靠螢幕左緣" };
@@ -3557,6 +3530,7 @@ namespace AgyOrb
             menu.Items.Add(menuAutoHide);
             menu.Items.Add(menuLangRoot);
             menu.Items.Add(menuSettings);
+            menu.Items.Add(menuCheckUpdate);
             menu.Items.Add(new Separator());
             menu.Items.Add(menuRight);
             menu.Items.Add(menuLeft);
@@ -3719,6 +3693,7 @@ namespace AgyOrb
                         panelAutoHideSeconds = Math.Max(0, Math.Min(600, cfg.panelAutoHideSeconds));
                         voicePillHoldMs = Math.Max(300, Math.Min(5000, cfg.voicePillHoldMs > 0 ? cfg.voicePillHoldMs : 1400));
                         uiLanguage = (cfg.uiLanguage == "zh-Hans" || cfg.uiLanguage == "en" || cfg.uiLanguage == "zh-Hant") ? cfg.uiLanguage : "zh-Hant";
+                        panelFlushWhenOrbHidden = cfg.panelFlushWhenOrbHidden;
                         NativeMethods.CurrentLanguage = uiLanguage;
                     }
                     if (cfg != null && cfg.left >= vsLeft - 20 && cfg.left <= vsRight - 24 && cfg.top >= vsTop - 20 && cfg.top <= vsBottom - 24)
@@ -3769,7 +3744,8 @@ namespace AgyOrb
                     peekHoverDelayMs = peekHoverDelayMs,
                     panelAutoHideSeconds = panelAutoHideSeconds,
                     voicePillHoldMs = voicePillHoldMs,
-                    uiLanguage = uiLanguage
+                    uiLanguage = uiLanguage,
+                    panelFlushWhenOrbHidden = panelFlushWhenOrbHidden
                 };
                 File.WriteAllText(configPath, js.Serialize(cfg), Encoding.UTF8);
             }
@@ -3817,11 +3793,105 @@ namespace AgyOrb
             if (menuNew != null) menuNew.Header = NativeMethods.Tr("開啟新對話", "开启新对话", "New Conversation");
             if (menuAutoHide != null) menuAutoHide.Header = NativeMethods.Tr("側邊自動收起", "侧边自动收起", "Auto-Hide at Edge");
             if (menuSettings != null) menuSettings.Header = NativeMethods.Tr("⚙ 參數設定…", "⚙ 参数设置…", "⚙ Settings…");
+            if (menuCheckUpdate != null) menuCheckUpdate.Header = NativeMethods.Tr("檢查更新", "检查更新", "Check for Updates");
             if (menuRight != null) menuRight.Header = NativeMethods.Tr("貼靠螢幕右緣", "贴靠屏幕右缘", "Dock Right Edge");
             if (menuLeft != null) menuLeft.Header = NativeMethods.Tr("貼靠螢幕左緣", "贴靠屏幕左缘", "Dock Left Edge");
             if (menuTop != null) menuTop.Header = NativeMethods.Tr("貼靠螢幕頂緣", "贴靠屏幕顶缘", "Dock Top Edge");
             if (menuExit != null) menuExit.Header = NativeMethods.Tr("退出懸浮球", "退出悬浮球", "Exit Agy Orb");
             if (chatPanel != null) chatPanel.ApplyLanguage();
+        }
+
+        public void CheckForUpdates()
+        {
+            UpdateVoicePill(NativeMethods.Tr("⏳ 正在檢查更新…", "⏳ 正在检查更新…", "⏳ Checking updates…"), Color.FromRgb(167, 139, 250), 0);
+            Task.Factory.StartNew(() =>
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(NativeMethods.RepoApiUrl);
+                    req.Method = "GET";
+                    req.UserAgent = "AgyOrb";
+                    req.Timeout = 6000;
+                    req.ReadWriteTimeout = 6000;
+                    string jsonText = "";
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        jsonText = sr.ReadToEnd();
+                    }
+
+                    JavaScriptSerializer js = new JavaScriptSerializer();
+                    Dictionary<string, object> obj = js.Deserialize<Dictionary<string, object>>(jsonText);
+                    string sha = (obj != null && obj.ContainsKey("sha") && obj["sha"] != null) ? obj["sha"].ToString() : "";
+                    string shortSha = sha.Length >= 7 ? sha.Substring(0, 7) : sha;
+                    string dateStr = "";
+                    string msgFirstLine = "";
+                    DateTime remoteUtc = DateTime.MinValue;
+
+                    if (obj != null && obj.ContainsKey("commit") && obj["commit"] is Dictionary<string, object>)
+                    {
+                        Dictionary<string, object> commit = (Dictionary<string, object>)obj["commit"];
+                        if (commit.ContainsKey("message") && commit["message"] != null)
+                        {
+                            string msg = commit["message"].ToString();
+                            string[] lines = msg.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                            if (lines.Length > 0) msgFirstLine = lines[0].Trim();
+                        }
+                        if (commit.ContainsKey("committer") && commit["committer"] is Dictionary<string, object>)
+                        {
+                            Dictionary<string, object> committer = (Dictionary<string, object>)commit["committer"];
+                            if (committer.ContainsKey("date") && committer["date"] != null)
+                            {
+                                dateStr = committer["date"].ToString();
+                                DateTime.TryParse(dateStr, null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out remoteUtc);
+                            }
+                        }
+                    }
+
+                    bool hasUpdate = (remoteUtc != DateTime.MinValue && remoteUtc > NativeMethods.BuildTimeUtc.AddMinutes(2));
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        HideVoicePill();
+                        if (hasUpdate)
+                        {
+                            string body = NativeMethods.Tr(
+                                "發現較新版本！\n\n目前版本：v" + NativeMethods.AppVersion + " (" + NativeMethods.BuildDate + ")\n最新提交：" + shortSha + " (" + dateStr + ")\n說明：" + msgFirstLine + "\n\n是否立即開啟 GitHub 下載更新？",
+                                "发现较新版本！\n\n当前版本：v" + NativeMethods.AppVersion + " (" + NativeMethods.BuildDate + ")\n最新提交：" + shortSha + " (" + dateStr + ")\n说明：" + msgFirstLine + "\n\n是否立即打开 GitHub 下载更新？",
+                                "A newer version is available!\n\nCurrent: v" + NativeMethods.AppVersion + " (" + NativeMethods.BuildDate + ")\nLatest commit: " + shortSha + " (" + dateStr + ")\nMessage: " + msgFirstLine + "\n\nOpen GitHub to download?"
+                            );
+                            MessageBoxResult res = MessageBox.Show(body, NativeMethods.Tr("檢查更新", "检查更新", "Check for Updates"), MessageBoxButton.YesNo, MessageBoxImage.Information);
+                            if (res == MessageBoxResult.Yes)
+                            {
+                                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(NativeMethods.RepoUrl) { UseShellExecute = true }); } catch { }
+                            }
+                        }
+                        else
+                        {
+                            string body = NativeMethods.Tr(
+                                "目前已經是最新版本！\n\n目前版本：v" + NativeMethods.AppVersion + " (" + NativeMethods.BuildDate + ")\n遠端最新：" + shortSha + " (" + dateStr + ")",
+                                "当前已经是最新版本！\n\n当前版本：v" + NativeMethods.AppVersion + " (" + NativeMethods.BuildDate + ")\n远端最新：" + shortSha + " (" + dateStr + ")",
+                                "You are up to date!\n\nCurrent: v" + NativeMethods.AppVersion + " (" + NativeMethods.BuildDate + ")\nRemote latest: " + shortSha + " (" + dateStr + ")"
+                            );
+                            MessageBox.Show(body, NativeMethods.Tr("檢查更新", "检查更新", "Check for Updates"), MessageBoxButton.OK, MessageBoxImage.Information);
+                        }
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    NativeMethods.LogOrb("[Update] check failed: " + ex.Message);
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        HideVoicePill();
+                        string body = NativeMethods.Tr(
+                            "無法連線至 GitHub 檢查更新，請稍後再試。\n\n" + ex.Message,
+                            "无法连接至 GitHub 检查更新，请稍后再试。\n\n" + ex.Message,
+                            "Could not connect to GitHub to check for updates.\n\n" + ex.Message
+                        );
+                        MessageBox.Show(body, NativeMethods.Tr("檢查更新", "检查更新", "Check for Updates"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                    }));
+                }
+            });
         }
 
         private void OpenSettingsWindow()
@@ -3848,7 +3918,8 @@ namespace AgyOrb
                 enableF10 = enableF10,
                 voiceScript = voiceScript,
                 voicePillHoldMs = voicePillHoldMs,
-                uiLanguage = uiLanguage
+                uiLanguage = uiLanguage,
+                panelFlushWhenOrbHidden = panelFlushWhenOrbHidden
             };
             settingsWindow = new SettingsWindow(this, snap);
             settingsWindow.Closed += (s, e) => { settingsWindow = null; };
@@ -3873,6 +3944,7 @@ namespace AgyOrb
             peekHoverDelayMs = next.peekHoverDelayMs;
             panelAutoHideSeconds = next.panelAutoHideSeconds;
             voicePillHoldMs = next.voicePillHoldMs;
+            panelFlushWhenOrbHidden = next.panelFlushWhenOrbHidden;
 
             hideTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(0, edgeHideDelayMs));
             peekDelayTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(0, peekHoverDelayMs));
@@ -4385,23 +4457,25 @@ namespace AgyOrb
             double panelTop;
 
             bool orbOnRight = (dockEdge == DockEdge.Right);
+            bool flushEdge = panelFlushWhenOrbHidden && (flushWhenDocked || isDockedHidden);
+            bool clearHalfOrb = !panelFlushWhenOrbHidden && (flushWhenDocked || isDockedHidden);
             if (dockEdge == DockEdge.Left)
             {
                 orbOnRight = false;
-                panelLeft = (flushWhenDocked || isDockedHidden) ? (work.Left + edgePeekOffset + 4) : (anchorLeft + this.Width - 6);
+                panelLeft = flushEdge ? (work.Left + 2) : (clearHalfOrb ? (work.Left + edgePeekOffset + 4) : (anchorLeft + this.Width - 6));
                 panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
             }
             else if (dockEdge == DockEdge.Right)
             {
                 orbOnRight = true;
-                panelLeft = (flushWhenDocked || isDockedHidden) ? (work.Right - edgePeekOffset - chatPanel.Width - 4) : (anchorLeft - chatPanel.Width + 6);
+                panelLeft = flushEdge ? (work.Right - chatPanel.Width - 2) : (clearHalfOrb ? (work.Right - edgePeekOffset - chatPanel.Width - 4) : (anchorLeft - chatPanel.Width + 6));
                 panelTop = anchorTop + (this.Height / 2) - (chatPanel.Height / 2);
             }
             else if (dockEdge == DockEdge.Top)
             {
                 orbOnRight = (anchorLeft + this.Width / 2) >= (work.Left + work.Width / 2);
                 panelLeft = anchorLeft + (this.Width / 2) - (chatPanel.Width / 2);
-                panelTop = (flushWhenDocked || isDockedHidden) ? (work.Top + edgePeekOffset + 4) : (anchorTop + this.Height - 6);
+                panelTop = flushEdge ? (work.Top + 2) : (clearHalfOrb ? (work.Top + edgePeekOffset + 4) : (anchorTop + this.Height - 6));
             }
             else
             {

@@ -2,7 +2,7 @@
   <img src="plugin/assets/logo.svg" width="88" alt="Agy Orb Logo" />
 </p>
 
-<h1 align="center">Agy Orb</h1>
+<h1 align="center">Agy Orb <small>v1.4.0</small></h1>
 
 <p align="center">
   专为 Windows 版 <strong>Google Antigravity</strong> 打造的轻量级、<strong>100% 独立</strong>置顶圆形悬浮球插件。<br />
@@ -32,7 +32,7 @@
 - **三语界面切换（繁 / 简 / EN）**：右键菜单 **`語言 / Language`** 与设置窗口均可一键切换 **繁體中文 / 简体中文 / English** 并即时生效，设置保存至 `orb-config.json`（公开版默认简体中文）。
 - **可视化参数设置窗口（15 项可调）**：右键 **`⚙ 参数设置…`** 打开深紫玻璃风设置窗，自定义靠边半露偏移、磁吸距离、解除距离、缩回延迟、空闲飞边秒数、防弹冷却、停留弹出延迟、面板自动隐藏秒数、面板宽高、热键开关、简繁输出、胶囊保留时长与显示语言，**免重启即时生效**。
 - **磁吸发光提示条 + 防误触保护**：拖动靠近左／右／上边缘时淡入紫粉金渐变发光细条并提亮外环；放手平滑弹滑缩成半露（默认 `52 px`），自带 `650 ms` 防反弹冷却与 `200 ms` 悬停防刷过延迟。
-- **原生级零抖动调整大小 + 联动拖拽 + 任意文件/贴图**：按球所在侧自动切换左下角 **`◣`**／右下角 **`◢`** 手把，采用**单次原子 Win32 `SetWindowPos`** 一次更新位置与宽高（彻底消除边缘撕裂抖动）；拖动标题栏时球与面板同步移动；输入栏左侧 **`+`** 与拖放支持**任意文件**，`Ctrl+V` 支持粘贴截图并显示缩略图/文件卡片预览。
+- **原生级零抖动调整大小 + 联动拖拽 + 任意文件/贴图**：按球所在侧自动切换左下角 **`◣`**／右下角 **`◢`** 手把，采用 **Windows 原生 DWM `WM_NCLBUTTONDOWN` 调整大小**（`WM_EXITSIZEMOVE` 自动保存尺寸，真正零震动零撕裂）；拖动标题栏时球与面板同步移动；输入栏左侧 **`+`** 与拖放支持**任意文件**，`Ctrl+V` 支持粘贴截图并显示缩略图/文件卡片预览；语音输入精准**插入当前光标／替换选中文本**；设置内提供 **`头像半露时对话窗贴齐边框`** 开关与 **`检查更新`** 按钮（右键菜单亦可直接检查更新）。
 - **中文输入法（IME）候选窗精准定位修复**：启用 `imm32.dll` `ImmSetCompositionWindow` / `ImmSetCandidateWindow` 实时跟随光标，并在对话窗激活时暂停后台轮询 `HWND_TOPMOST` 抢层，解决透明置顶窗下 Rime／仓颉／速成／拼音候选窗被遮挡或失踪问题。
 - **可自由调整大小的对话面板 + 20 秒自动隐藏**：右下角内置低调拖拉手把（`◢`，最小 `300×360`），拖动结束自动保存尺寸至 `orb-config.json`；无操作 20 秒自动收起面板（录音／转写中、发送中、任务执行中、鼠标停留或正在输入草稿时自动暂停）。
 - **单实例保护**：内置具名 `Mutex`，防止重复启动多颗悬浮球。
@@ -134,7 +134,7 @@ if (Test-Path ".\avatar.jpg") { Copy-Item ".\avatar.jpg" -Destination $orbDst -F
 - **Tri-lingual UI (繁 / 简 / EN)**: Switch instantly between **繁體中文**, **简体中文**, and **English** from either the right-click **`語言 / Language`** submenu or the Settings window (saved in `orb-config.json`; public repo defaults to `zh-Hans`).
 - **Visual Settings Window (15 live-tunable parameters)**: Open **`⚙ Settings…`** from the right-click menu to customize edge peek offset, snap/undock thresholds, hide delay, idle auto-dock seconds, post-tuck cooldown, hover dwell delay, panel auto-hide seconds, panel size, hotkey toggles, voice SC/TC output, pill duration, and UI language — **all applied live without restart**.
 - **Magnetic edge-snap glow bar & anti-bounce protection**: Shows a smooth gradient glow bar (`EdgeSnapHintWindow`) and boosts the orb ring when dragging into a snap zone; eases into half-orb peek (`52 px`) with a `650 ms` post-tuck cooldown and `200 ms` hover dwell filter.
-- **Zero-jitter atomic resize, linked dragging & any-file/image attachments**: Smart corner grip (**`◣`** bottom-left when orb is on right, **`◢`** bottom-right when orb is on left) powered by a **single atomic Win32 `SetWindowPos`** call so the anchored edge never vibrates; dragging the header moves orb & panel together; left-side **`+`** button & drag-and-drop accept **any file**, and `Ctrl+V` pastes clipboard screenshots with thumbnail/file chip previews.
+- **Native DWM zero-jitter resize, linked dragging & any-file/image attachments**: Smart corner grip (**`◣`** bottom-left when orb is on right, **`◢`** bottom-right when orb is on left) powered by **native Windows `WM_NCLBUTTONDOWN` resizing** (`WM_EXITSIZEMOVE` auto-saves size — zero shake, zero tearing); dragging the header moves orb & panel together; left-side **`+`** button & drag-and-drop accept **any file**, and `Ctrl+V` pastes clipboard screenshots with thumbnail/file chip previews; voice input accurately **inserts at caret / replaces selected text**; includes a **`Snap panel flush to edge when orb is tucked`** toggle and background **`Check for Updates`** button (in both Settings and right-click menu).
 - **IME candidate window fix**: Uses `imm32.dll` (`ImmSetCompositionWindow` / `ImmSetCandidateWindow`) to track the caret in real time and skips background `HWND_TOPMOST` promotion while the chat panel is active so Rime / Cangjie / Quick / Pinyin candidate windows always display properly.
 - **Resizable chat panel + 20s smart auto-hide**: Drag the subtle bottom-right **`◢`** grip (min `300×360`, size saved in `orb-config.json`). Automatically collapses after 20 seconds of inactivity unless recording, transcribing, sending, running a task, hovering, or typing a draft.
 - **Single-instance protection**: Built-in named `Mutex` prevents duplicate orb instances.
