@@ -2,7 +2,7 @@
   <img src="plugin/assets/logo.svg" width="88" alt="Agy Orb Logo" />
 </p>
 
-<h1 align="center">Agy Orb <small>v1.5.0</small></h1>
+<h1 align="center">Agy Orb <small>v1.5.1</small></h1>
 
 <p align="center">
   专为 Windows 版 <strong>Google Antigravity</strong> 打造的轻量级、<strong>100% 独立</strong>置顶圆形悬浮球插件。<br />

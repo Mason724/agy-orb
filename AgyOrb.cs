@@ -91,7 +91,10 @@ namespace AgyOrb
 
     static class NativeMethods
     {
+        public const int GWL_STYLE = -16;
         public const int GWL_EXSTYLE = -20;
+        public const int WS_THICKFRAME = 0x00040000;
+        public const int WM_NCCALCSIZE = 0x0083;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const int WS_EX_NOACTIVATE = 0x08000000;
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
@@ -188,9 +191,9 @@ namespace AgyOrb
         public static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
 
         public static string CurrentLanguage = "zh-Hans";
-        public const string AppVersion = "1.5.0";
+        public const string AppVersion = "1.5.1";
         public const string BuildDate = "2026-12-29";
-        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 7, 46, 0, DateTimeKind.Utc);
+        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 7, 50, 0, DateTimeKind.Utc);
         public const string RepoUrl = "https://github.com/Mason724/agy-orb";
         public const string RepoApiUrl = "https://api.github.com/repos/Mason724/agy-orb/commits/main";
         public const string RepoRawCsUrl = "https://raw.githubusercontent.com/Mason724/agy-orb/main/AgyOrb.cs";
@@ -1199,9 +1202,13 @@ namespace AgyOrb
             this.SourceInitialized += (s, e) =>
             {
                 IntPtr chatHwnd = new WindowInteropHelper(this).Handle;
+                int style = NativeMethods.GetWindowLong(chatHwnd, NativeMethods.GWL_STYLE);
+                NativeMethods.SetWindowLong(chatHwnd, NativeMethods.GWL_STYLE, style | NativeMethods.WS_THICKFRAME);
                 HwndSource hs = HwndSource.FromHwnd(chatHwnd);
                 if (hs != null) hs.AddHook(ChatWndProc);
             };
+            this.Activated += (s, e) => { ownerOrb.BringOrbAbovePanel(); };
+            this.PreviewMouseUp += (s, e) => { ownerOrb.BringOrbAbovePanel(); };
 
             Grid outerHost = new Grid();
             outerHost.Children.Add(root);
@@ -1282,7 +1289,11 @@ namespace AgyOrb
 
             this.IsVisibleChanged += (s, e) =>
             {
-                if (this.IsVisible) ResetAutoHideTimer();
+                if (this.IsVisible)
+                {
+                    ResetAutoHideTimer();
+                    ownerOrb.BringOrbAbovePanel();
+                }
                 else autoHideTimer.Stop();
             };
             this.MouseEnter += (s, e) => ResetAutoHideTimer();
@@ -1692,9 +1703,15 @@ namespace AgyOrb
 
         private IntPtr ChatWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            if (msg == NativeMethods.WM_NCCALCSIZE && wParam != IntPtr.Zero)
+            {
+                handled = true;
+                return IntPtr.Zero;
+            }
             if (msg == NativeMethods.WM_EXITSIZEMOVE)
             {
                 ownerOrb.SavePanelSize(this.Width, this.Height);
+                ownerOrb.BringOrbAbovePanel();
                 ResetAutoHideTimer();
             }
             return IntPtr.Zero;
@@ -3411,6 +3428,7 @@ namespace AgyOrb
                 isMouseOverOrb = true;
                 hideTimer.Stop();
                 autoDockIdleTimer.Stop();
+                BringOrbAbovePanel();
                 if (isDockedHidden && DateTime.UtcNow >= tuckCooldownUntilUtc)
                 {
                     peekDelayTimer.Stop();
@@ -4521,6 +4539,20 @@ namespace AgyOrb
             }
         }
 
+        public void BringOrbAbovePanel()
+        {
+            try
+            {
+                IntPtr orbHwnd = new WindowInteropHelper(this).Handle;
+                if (orbHwnd != IntPtr.Zero)
+                {
+                    NativeMethods.SetWindowPos(orbHwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                }
+            }
+            catch { }
+        }
+
         private void ShowChatNearOrb()
         {
             hideTimer.Stop();
@@ -4532,6 +4564,7 @@ namespace AgyOrb
             chatPanel.AnimateOpen();
             chatPanel.Activate();
             chatPanel.FocusInput();
+            BringOrbAbovePanel();
             PollState();
         }
 
