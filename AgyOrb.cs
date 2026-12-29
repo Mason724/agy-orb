@@ -225,6 +225,8 @@ namespace AgyOrb
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
+        public const int WM_ERASEBKGND = 0x0014;
+        public const int GCLP_HBRBACKGROUND = -10;
         public const int WM_NCLBUTTONDOWN = 0x00A1;
         public const int WM_SIZING = 0x0214;
         public const int WM_ENTERSIZEMOVE = 0x0231;
@@ -234,12 +236,25 @@ namespace AgyOrb
         public const int WMSZ_TOPLEFT = 4;
         public const int WMSZ_TOPRIGHT = 5;
         public const int WMSZ_BOTTOMLEFT = 7;
-        public const int WVR_ALIGNTOP = 0x0010;
-        public const int WVR_ALIGNLEFT = 0x0020;
-        public const int WVR_ALIGNBOTTOM = 0x0040;
-        public const int WVR_ALIGNRIGHT = 0x0080;
         public const int HTBOTTOMLEFT = 16;
         public const int HTBOTTOMRIGHT = 17;
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateSolidBrush(uint crColor);
+
+        [DllImport("user32.dll", EntryPoint = "SetClassLongPtrW")]
+        private static extern IntPtr SetClassLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        [DllImport("user32.dll", EntryPoint = "SetClassLongW")]
+        private static extern uint SetClassLong32(IntPtr hWnd, int nIndex, uint dwNewLong);
+
+        public static IntPtr SetClassBackgroundBrush(IntPtr hWnd, uint bgrColor)
+        {
+            IntPtr brush = CreateSolidBrush(bgrColor);
+            if (brush == IntPtr.Zero) return IntPtr.Zero;
+            if (IntPtr.Size == 8) return SetClassLongPtr64(hWnd, GCLP_HBRBACKGROUND, brush);
+            return new IntPtr(SetClassLong32(hWnd, GCLP_HBRBACKGROUND, (uint)brush.ToInt32()));
+        }
 
         [DllImport("user32.dll")]
         public static extern bool ReleaseCapture();
@@ -280,9 +295,9 @@ namespace AgyOrb
         public static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
 
         public static string CurrentLanguage = "zh-Hans";
-        public const string AppVersion = "2.0.2";
+        public const string AppVersion = "2.0.3";
         public const string BuildDate = "2026-12-29";
-        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 8, 4, 0, DateTimeKind.Utc);
+        public static readonly DateTime BuildTimeUtc = new DateTime(2026, 12, 29, 8, 6, 0, DateTimeKind.Utc);
         public const string RepoUrl = "https://github.com/Mason724/agy-orb";
         public const string RepoApiUrl = "https://api.github.com/repos/Mason724/agy-orb/commits/main";
         public const string RepoRawCsUrl = "https://raw.githubusercontent.com/Mason724/agy-orb/main/AgyOrb.cs";
@@ -899,7 +914,7 @@ namespace AgyOrb
             this.MaxHeight = 1080;
             this.WindowStyle = WindowStyle.None;
             this.AllowsTransparency = false;
-            this.Background = new SolidColorBrush(Color.FromRgb(18, 15, 34));
+            this.Background = new SolidColorBrush(Color.FromRgb(19, 15, 29));
             this.UseLayoutRounding = true;
             this.SnapsToDevicePixels = true;
             this.Topmost = true;
@@ -909,7 +924,7 @@ namespace AgyOrb
             WindowChrome chrome = new WindowChrome();
             chrome.CaptionHeight = 0;
             chrome.ResizeBorderThickness = new Thickness(6);
-            chrome.GlassFrameThickness = new Thickness(0);
+            chrome.GlassFrameThickness = new Thickness(0, 0, 0, 1);
             chrome.CornerRadius = new CornerRadius(14);
             chrome.UseAeroCaptionButtons = false;
             WindowChrome.SetWindowChrome(this, chrome);
@@ -1301,6 +1316,7 @@ namespace AgyOrb
                 IntPtr chatHwnd = new WindowInteropHelper(this).Handle;
                 try
                 {
+                    NativeMethods.SetClassBackgroundBrush(chatHwnd, 0x001D0F13); // #130F1D in BGR
                     int roundPref = NativeMethods.DWMWCP_ROUND;
                     NativeMethods.DwmSetWindowAttribute(chatHwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref roundPref, Marshal.SizeOf(typeof(int)));
                 }
@@ -1795,6 +1811,11 @@ namespace AgyOrb
 
         private IntPtr ChatWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            if (msg == NativeMethods.WM_ERASEBKGND)
+            {
+                handled = true;
+                return new IntPtr(1);
+            }
             if (msg == NativeMethods.WM_ENTERSIZEMOVE)
             {
                 isNativeSizing = true;
@@ -1837,13 +1858,11 @@ namespace AgyOrb
                     return new IntPtr(1);
                 }
             }
-            else if (msg == NativeMethods.WM_NCCALCSIZE && wParam != IntPtr.Zero && isNativeSizing)
+            else if (msg == NativeMethods.WM_NCCALCSIZE && wParam != IntPtr.Zero)
             {
-                int align = 0;
-                align |= isLeftEdgeSizing ? NativeMethods.WVR_ALIGNRIGHT : NativeMethods.WVR_ALIGNLEFT;
-                align |= isTopEdgeSizing ? NativeMethods.WVR_ALIGNBOTTOM : NativeMethods.WVR_ALIGNTOP;
+                // Return clean 0 for WPF DirectX swap chain (no WVR_ALIGN* conflict)
                 handled = true;
-                return new IntPtr(align);
+                return IntPtr.Zero;
             }
             else if (msg == NativeMethods.WM_EXITSIZEMOVE)
             {
